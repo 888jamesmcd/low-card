@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Low Card</title>
+  <meta name="claude:search" content="Low Card, a single-player horror social deduction game in the style of Werewolf or Survivor. You are locked in an asylum with AI characters, each holding a secret card. Talk to them, make promises, lie, vote each night and try to reach the door. Dark, candlelit look with serif type and cream playing cards.">
+
+  <!-- Fonts from Google. Without internet, the game uses the backup fonts in style.css. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=Inter:wght@400;500;600&family=Nanum+Pen+Script&family=Special+Elite&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <!-- Each screen is an empty container. render() in game.js fills in
+       the current one and hides the others. -->
+  <main>
+    <section id="screen-setup" class="screen"></section>
+    <section id="screen-reaction" class="screen"></section>
+    <section id="screen-reveal" class="screen"></section>
+    <section id="screen-day" class="screen"></section>
+    <section id="screen-evening" class="screen"></section>
+    <section id="screen-night" class="screen"></section>
+    <section id="screen-plays" class="screen"></section>
+    <section id="screen-vote" class="screen"></section>
+    <section id="screen-shield" class="screen"></section>
+    <section id="screen-revote" class="screen"></section>
+    <section id="screen-reading" class="screen"></section>
+    <section id="screen-dark" class="screen"></section>
+    <section id="screen-flip" class="screen"></section>
+    <section id="screen-door" class="screen"></section>
+  </main>
+
+  <!-- Testing tools. Press D or click the button to show them. -->
+  <footer>
+    <button id="debug-button">Debug (D)</button>
+    <section id="debug" hidden></section>
+  </footer>
+
+  <!-- The order matters: each file uses things from the ones above it. -->
+  <script src="data.js"></script>
+  <script src="sound.js"></script>
+  <script src="alliances.js"></script>
+  <script src="web.js"></script>
+  <script src="chat.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
