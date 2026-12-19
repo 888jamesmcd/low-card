@@ -61,6 +61,15 @@ function getHuman() {
   return game.players.find(player => player.isHuman);
 }
 
+// Decides if you (the first card) get a low card, by trading places with another
+// card in the shuffled deck. Everyone else still gets a random one.
+function favourLowCard(cards) {
+  const wantsLow = Math.random() < LOW_CARDS.dealChance;
+  const choices = cards.filter(card => (getCardThird(card) === "low") === wantsLow);
+  const index = cards.indexOf(pickRandom(choices));
+  [cards[0], cards[index]] = [cards[index], cards[0]];
+}
+
 // Returns every card number in this game, lowest first.
 function getDeck() {
   const range = DECKS[game.playerCount];
@@ -151,6 +160,7 @@ function dealPlayers(withHuman) {
   const names = shuffle(NAMES);
   const pasts = shuffle(PASTS);
   const abilities = dealAbilities();
+  if (withHuman) favourLowCard(cards);
 
   game.players = [];
   for (let id = 0; id < game.playerCount; id++) {
@@ -415,6 +425,13 @@ function cardToWeakness(card) {
   return Math.round(VOTING.maxWeakness * (1 - strength));
 }
 
+// A low card is hard to hide. Anyone who knows they're holding one looks a bit
+// weaker every night after the first, whatever they claim to have.
+function getNerves(player) {
+  if (getCardThird(player.knownCard) !== "low") return 0;
+  return Math.min(LOW_CARDS.maxNerves, LOW_CARDS.nervesPerNight * (game.day - 1));
+}
+
 // Is the target friends with the voter's rival, or in an alliance that
 // the voter has no part in?
 function isThreat(voter, target) {
@@ -458,6 +475,8 @@ function scoreAlone(voter, target) {
   const reaction = REACTIONS[target.reaction];
   const impressionLasts = game.day <= FIRST_IMPRESSION_NIGHTS && !game.reshuffled;
   if (estimate.isGuess && impressionLasts) weakness += reaction.weakness;
+
+  weakness += getNerves(target);
 
   const dislike = -getRelationship(voter.id, target.id) * weights.dislike;
   let threat = isThreat(voter, target) ? VOTING.threatPoints : 0;
@@ -1641,7 +1660,7 @@ function startNight(humanTargetId, playsShield = false) {
     peopleCount: alivePlayers().length,   // how many sat down to vote
     revotes: [],                // the second vote, if there was a tie
     tiedIds: topIds.length > 1 ? topIds : [],
-    drawIds: [],                // who drew a stone, if the second vote tied too
+    wasPicked: false,           // true if the second vote tied too, so the voice picked
     savedIds: savedIds,         // who played a Shield
     doubleVoterIds: game.doubleVoterIds,
     takenId: null,
@@ -1671,7 +1690,7 @@ function runRevote(humanTargetId) {
   }
   const topIds = findMostVoted(countVotes(night.revotes));
   if (topIds.length === 1) finishNight(topIds[0]);
-  else drawStones();
+  else pickLeastTrusted();
 }
 
 // An AI's second vote: whichever tied player it wants gone most.
@@ -1682,15 +1701,22 @@ function pickRevote(voter, tiedIds) {
   return { voterId: voter.id, targetId: chosen.targetId, reason: findVoteReason(chosen, scores) };
 }
 
-// The last resort. Anyone who played a Shield tonight doesn't have to draw.
-function drawStones() {
+// The last resort: the voice picks whoever the others trust the least. It can be
+// anyone, tied or not, unless they played a Shield tonight. It's only chance if
+// people are trusted exactly the same.
+function pickLeastTrusted() {
   const night = game.lastNight;
-  const others = alivePlayers().filter(player =>
-    !night.tiedIds.includes(player.id) && !night.savedIds.includes(player.id));
-  const drawers = SETTINGS.whoDraws === "others" && others.length > 0
-    ? others : night.tiedIds.map(getPlayer);
-  night.drawIds = drawers.map(player => player.id);
-  finishNight(pickRandom(night.drawIds));
+  const ids = alivePlayers().map(player => player.id).filter(id => !night.savedIds.includes(id));
+  const trust = ids.map(getTrustFromOthers);
+  const lowest = Math.min(...trust);
+  night.wasPicked = true;
+  finishNight(pickRandom(ids.filter((id, index) => trust[index] === lowest)));
+}
+
+// How much everyone else still here trusts someone, on average.
+function getTrustFromOthers(id) {
+  const others = alivePlayers().filter(player => player.id !== id);
+  return average(others.map(other => getRelationship(other.id, id)));
 }
 
 // Someone is taken, and everyone reacts to how the votes went.
@@ -1755,7 +1781,7 @@ function showReading(reading) {
 // --- Reading the votes out ---
 
 // Decides the order the votes are read in, to keep you guessing. Like on TV,
-// the deciding vote is read last, and the reading stops as soon as it's settled.
+// the reading only stops once the votes still unread couldn't change the result.
 // Returns the state for the reading screen.
 function planReading(votes, savedIds) {
   const night = game.lastNight;
@@ -1763,18 +1789,12 @@ function planReading(votes, savedIds) {
   const standing = Object.keys(counts).map(Number).filter(id => !savedIds.includes(id));
   const topIds = findMostVoted(Object.fromEntries(standing.map(id => [id, counts[id]])));
   const unread = { ...counts };
-  let lastId = null;   // who the deciding vote is for
-  if (topIds.length === 1) {
-    // Only enough votes are read to put them ahead.
-    lastId = topIds[0];
-    const othersMost = Math.max(0, ...standing.filter(id => id !== lastId).map(id => counts[id]));
-    unread[lastId] = Math.min(counts[lastId], othersMost + 1);
-  }
-  if (topIds.length > 1) lastId = pickRandom(topIds);
+  // Who the last vote is for: whoever has the most, or one of them if it's a tie.
+  const lastId = topIds.length > 0 ? pickRandom(topIds) : null;
   if (lastId !== null) unread[lastId]--;
 
   // Keep reading whoever has had the fewest read so far, so it stays close.
-  const ballots = [];
+  let ballots = [];
   while (Object.values(unread).some(count => count > 0)) {
     const readSoFar = id => ballots.filter(ballotId => ballotId === id).length;
     const options = Object.keys(unread).map(Number).filter(id => unread[id] > 0);
@@ -1784,6 +1804,16 @@ function planReading(votes, savedIds) {
     unread[next]--;
   }
   if (lastId !== null) ballots.push(lastId);
+
+  // Stop at the first moment when it's certain, with the deciding vote last.
+  if (topIds.length === 1) {
+    const total = ballots.length;
+    let read = 1;
+    while (!isSettled(ballots.slice(0, read), lastId, savedIds, total - read)) read++;
+    ballots = ballots.slice(0, read);
+    ballots.splice(ballots.lastIndexOf(lastId), 1);
+    ballots.push(lastId);
+  }
   // The papers that didn't need reading, because it was already decided.
   const leftOver = Object.keys(counts).map(Number).flatMap(id =>
     Array(counts[id] - ballots.filter(ballotId => ballotId === id).length).fill(id));
@@ -1792,12 +1822,20 @@ function planReading(votes, savedIds) {
   let verdict = "decided";
   if (votes === night.votes && night.tiedIds.length > 0) {
     verdict = getRevoters().length > 0 ? "revote" : "stuck";
-  } else if (night.drawIds.length > 0) verdict = "draw";
+  } else if (night.wasPicked) verdict = "stillTied";
   else if (lastId === null) verdict = "none";
   const reading = makeReading("votes", ballots, verdict);
   reading.leftOver = leftOver;
   reading.countNote = describeVoteCount(votes);
   return reading;
+}
+
+// Is it certain who is going? Only if they'd still be ahead of everyone even if
+// all the unread votes were for the same other person.
+function isSettled(readIds, leaderId, savedIds, unreadCount) {
+  const countFor = id => readIds.filter(readId => readId === id).length;
+  const rivals = readIds.filter(id => id !== leaderId && !savedIds.includes(id));
+  return countFor(leaderId) > Math.max(0, ...rivals.map(countFor)) + unreadCount;
 }
 
 // Explains how many papers there are, in case it isn't one for each person.
@@ -1824,13 +1862,6 @@ function describeVoteCount(votes) {
   return parts.join(" ");
 }
 
-// Decides the order the stones are shown in. It stops at the black one.
-function planDraw() {
-  const safeIds = shuffle(game.lastNight.drawIds.filter(id => id !== game.lastNight.takenId));
-  const shown = safeIds.slice(0, randomInt(Math.min(1, safeIds.length), safeIds.length));
-  return makeReading("stones", [...shown, game.lastNight.takenId], "black");
-}
-
 // Picks how someone is taken. The same thing never happens twice in a game.
 function pickScene(taken) {
   const all = taken.isHuman ? TAKEN_SCENES_YOU : TAKEN_SCENES;
@@ -1842,11 +1873,11 @@ function pickScene(taken) {
 
 // Builds the state for a reading.
 function makeReading(kind, ballots, verdict) {
-  const isFinal = ["decided", "none", "black"].includes(verdict);   // is someone taken after this?
+  const isFinal = ["decided", "none", "picked"].includes(verdict);   // is someone taken after this?
   const taken = isFinal ? getPlayer(game.lastNight.takenId) : null;
   return {
-    kind: kind,            // "votes" or "stones"
-    ballots: ballots,      // whose name is on each paper, or who holds each stone
+    kind: kind,            // "votes", or "choice" when the voice picks
+    ballots: ballots,      // whose name is on each paper
     read: 0,               // how many have been shown
     isOver: false,         // true once they've all been shown
     verdict: verdict,      // which line of VOICE comes at the end
@@ -1901,13 +1932,11 @@ function endReading() {
   render();
 }
 
-// Moves on from a tie: to the second vote, or to drawing stones.
+// Moves on from a tie: to the second vote, or to the voice picking someone.
 function continueAfterTie() {
-  if (game.reading.verdict === "draw") {
-    showReading(planDraw());
-  } else if (game.reading.verdict === "stuck") {
-    drawStones();   // nobody is left to vote
-    showReading(planDraw());
+  if (game.reading.verdict === "stuck") pickLeastTrusted();   // nobody is left to vote
+  if (game.lastNight.wasPicked) {
+    showReading(makeReading("choice", [], "picked"));
   } else if (getRevoters().some(player => player.isHuman)) {
     game.screen = "revote";
     render();
@@ -2331,6 +2360,11 @@ function makePortraits(onClick) {
       makeElement("span", player.name, "name"),
       makeElement("span", status.text, `status ${status.className}`),
       makeTrustBar(player));
+    // Your own ability goes under your name, crossed out once it's used.
+    if (player.isHuman && player.alive) {
+      portrait.append(makeElement("span", ABILITIES[player.ability].label,
+        `badge${player.abilityUsed ? " used" : ""}`));
+    }
     row.append(portrait);
   }
   return row;
@@ -2403,12 +2437,24 @@ function renderSidebar(sidebar, buttons) {
   renderKnowledge(addBox(sidebar, "panel"));
 }
 
-// Describes your ability, and whether you've used it.
-function describeMyAbility() {
+// Draws your ability in a box of its own: what it does, when you can play it,
+// and whether you still have it.
+function renderMyAbility(container) {
   const human = getHuman();
   const ability = ABILITIES[human.ability];
-  const used = human.abilityUsed ? " (used)" : "";
-  return `${ability.label}${used}. ${ability.description}`;
+  const box = addBox(container, `my-ability${human.abilityUsed ? " used" : ""}`);
+  const heading = addBox(box, "heading-row");
+  heading.append(makeElement("h3", "Your ability"));
+  const status = human.abilityUsed ? "Used" : ability.timing === "passive" ? "Always on" : "Ready to play";
+  heading.append(makeElement("span", status, "small"));
+  box.append(makeElement("p", ability.label, "ability-name"));
+  box.append(makeElement("p", ability.description));
+  if (human.abilityUsed) return;
+
+  if (ability.lowCardTip && getCardThird(human.knownCard) === "low") {
+    box.append(makeElement("p", ability.lowCardTip, "gold"));
+  }
+  box.append(makeElement("p", ABILITY_TIMING[ability.timing], "muted small"));
 }
 
 // Says what card your partner needs for the two of you to open the door.
@@ -2434,15 +2480,14 @@ function renderMyHand(container) {
   const words = addBox(hand, "");
   words.append(makeElement("h3", "Your card"));
   const comments = {
-    low: "Low. If the room thinks you're the weakest, you're gone.",
+    low: "Low, and it shows. From night 2, everyone can see you're nervous.",
     middle: "In the middle. You'll need the right partner.",
     high: "High. People will want you at the door."
   };
   words.append(makeElement("p", comments[getCardThird(human.knownCard)]));
   words.append(makeElement("h3", "To win"));
   words.append(makeElement("p", describeWhatINeed()));
-  words.append(makeElement("h3", "Your ability"));
-  words.append(makeElement("p", describeMyAbility()));
+  renderMyAbility(container);
 }
 
 // --- Setup and reactions ---
@@ -2648,7 +2693,9 @@ function renderEvening(container) {
     (pair.count > 1 ? ` (${pair.count} times)` : "")), "pairs"));
 
   renderVisits(addBox(left, "panel"));
-  renderSidebar(sidebar, [["Go to the vote", goToVote]]);
+  const human = getHuman();
+  renderSidebar(sidebar, [[canUseNightAbility(human)
+    ? `Use your ${ABILITIES[human.ability].label}, or vote` : "Go to the vote", goToVote]]);
 }
 
 // Someone asking to join your alliance, with your two answers.
@@ -2922,6 +2969,9 @@ function renderNight(container) {
 
   main.append(makeElement("h2", `Play your ${ability.label}?`));
   main.append(makeElement("p", ability.description, "quote"));
+  if (ability.lowCardTip && getCardThird(getHuman().knownCard) === "low") {
+    main.append(makeElement("p", ability.lowCardTip, "gold"));
+  }
   main.append(makeElement("p", ability.needsTarget
     ? "Click someone to use it on them, or keep it for another night. You only get to use it once."
     : "Use it now, or keep it for another night. You only get to use it once."));
@@ -2956,43 +3006,39 @@ function describeVote(vote) {
 function renderRevote(container) {
   const stage = addBox(container, "stage");
   stage.append(makeElement("h2", "Vote again"));
-  stage.append(makeElement("p", "It's a tie. If this ties too, you draw stones" +
-    (SETTINGS.whoDraws === "others" ? ", and the tied players don't have to." : "."), "quote"));
+  stage.append(makeElement("p", "It's a tie. If this ties too, anyone could be picked.", "quote"));
   const row = addBox(stage, "choices");
   for (const id of game.lastNight.tiedIds) {
     row.append(makeButton(getPlayer(id).name, () => castRevote(id)));
   }
 }
 
-// Reading screen: votes are unfolded, or stones are shown, one at a time.
+// Reading screen: votes are unfolded one at a time, or the voice picks someone.
 function renderReading(container) {
   const reading = game.reading;
   const night = game.lastNight;
-  const isStones = reading.kind === "stones";
+  const isChoice = reading.kind === "choice";
   const stage = addBox(container, "stage");
   const callName = player => player.isHuman ? (game.humanName || DEFAULT_NAME) : player.name;
   const paperName = id => getPlayer(id).isHuman && game.humanName ? game.humanName : getPlayer(id).name;
   // Is this name's vote thrown out because of a Shield?
-  const isVoid = id => !isStones && night.revotes.length === 0 && night.savedIds.includes(id);
+  const isVoid = id => !isChoice && night.revotes.length === 0 && night.savedIds.includes(id);
 
   // What the voice is saying.
   let spoken = "";
   if (reading.isOver) spoken = VOICE[reading.verdict];
-  else if (isStones) spoken = VOICE.drawing;
+  else if (isChoice) spoken = VOICE.choosing;
   else if (reading.read === 0) spoken = VOICE.opening;
-  else if (reading.read === reading.ballots.length - 1) spoken = VOICE.lastVote;
+  else if (reading.read === reading.ballots.length - 1) {
+    spoken = reading.leftOver.length > 0 ? VOICE.decidingVote : VOICE.lastVote;
+  }
   if (reading.isFinal) spoken = spoken.replaceAll("{name}", callName(getPlayer(night.takenId)));
   stage.append(makeElement("p", spoken.replaceAll("{names}", joinNames(night.tiedIds)), "voice"));
 
-  // The paper or stone that has just been shown.
+  // The paper that has just been shown.
   if (reading.read > 0 && !(reading.isOver && reading.isFinal)) {
     const id = reading.ballots[reading.read - 1];
-    if (isStones) {
-      stage.append(makeElement("div", "", `stone${id === night.takenId ? " black" : ""}`));
-      stage.append(makeElement("p", getPlayer(id).name, "big"));
-    } else {
-      stage.append(makeElement("div", paperName(id), `ballot${isVoid(id) ? " void" : ""}`));
-    }
+    stage.append(makeElement("div", paperName(id), `ballot${isVoid(id) ? " void" : ""}`));
   }
   if (reading.isOver && reading.isFinal) {
     if (reading.lastWords) {
@@ -3018,9 +3064,7 @@ function renderReading(container) {
     const column = addBox(tally, "tally-column");
     column.append(makeElement("div", getPlayer(id).name));
     for (const ballotId of shown.filter(ballotId => ballotId === id)) {
-      column.append(isStones
-        ? makeElement("div", "", `stone small${id === night.takenId ? " black" : ""}`)
-        : makeElement("div", paperName(ballotId), `small-ballot${isVoid(id) ? " void" : ""}`));
+      column.append(makeElement("div", paperName(ballotId), `small-ballot${isVoid(id) ? " void" : ""}`));
     }
     for (const ballotId of leftOver.filter(ballotId => ballotId === id)) {
       column.append(makeElement("div", paperName(ballotId), "small-ballot unread"));
@@ -3039,7 +3083,7 @@ function renderReading(container) {
   } else {
     const isRevote = reading.verdict === "revote";
     const canVote = isRevote && getRevoters().some(player => player.isHuman);
-    stage.append(makeButton(canVote ? "Vote again" : isRevote ? "Watch them vote again" : "Draw the stones",
+    stage.append(makeButton(canVote ? "Vote again" : isRevote ? "Watch them vote again" : "Wait",
       continueAfterTie, "main-button"));
   }
 }
@@ -3096,8 +3140,8 @@ function renderFlip(container) {
   }
   if (night.tiedIds.length > 0) {
     words.append(makeElement("p", `The vote was tied between ${joinNames(night.tiedIds)}. ` +
-      (night.drawIds.length > 0
-        ? `${taken.name} drew the black stone.` : "A second vote settled it."), "muted"));
+      (night.wasPicked ? `${taken.isHuman ? "You were" : `${taken.name} was`} trusted the least, so it picked ` +
+        `${taken.isHuman ? "you" : "them"}.` : "A second vote settled it."), "muted"));
   }
   if (reactionClashes(taken, taken.card)) {
     words.append(makeElement("p", `${taken.name} ${describeReaction(taken)} at the start. ` +
@@ -3126,7 +3170,7 @@ function renderFlip(container) {
   // If you were taken, explain each vote against you.
   if (taken.isHuman) {
     main.append(makeElement("h3", "Why they did it"));
-    if (night.drawIds.length > 0) main.append(makeElement("p", "Nobody did. It was the stone."));
+    if (night.wasPicked) main.append(makeElement("p", "The votes tied twice, and the others trusted you the least."));
     const against = new Map();   // one reason per voter, even if they voted twice
     for (const vote of [...night.votes, ...night.revotes]) {
       if (vote.targetId === taken.id) against.set(vote.voterId, vote);

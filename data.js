@@ -19,13 +19,7 @@ const SETTINGS = {
   // How long each vote is shown for while they're read out, in milliseconds,
   // and how long the pause is before the one that decides it.
   voteReadingTime: 2300,
-  lastVotePause: 4200,
-
-  // A tied vote goes to a second vote between the tied players. If that ties
-  // too, people draw stones, and whoever draws the black one is taken:
-  //   "others" = everyone EXCEPT the tied players draws, as on Survivor
-  //   "tied"   = only the tied players draw
-  whoDraws: "others"
+  lastVotePause: 4200
 };
 
 // The cards used for each number of players, from lowest to highest.
@@ -37,6 +31,13 @@ const DECKS = {
   10: { lowest: 1, highest: 10 },
   11: { lowest: 1, highest: 11 },
   12: { lowest: 1, highest: 12 }
+};
+
+// Low cards are the lowest third of the deck.
+const LOW_CARDS = {
+  dealChance: 0.6,       // the chance that you're dealt one
+  nervesPerNight: 0.5,   // how much weaker it makes someone look, for each night after the first
+  maxNerves: 1.5         // it never goes above this
 };
 
 // First names for the AI players. Shuffled each game.
@@ -192,6 +193,7 @@ const ABILITIES = {
   peek: { label: "Peek", rarity: "common", timing: "night", needsTarget: true,
     description: "Once: see one player's card." },
   swap: { label: "Swap", rarity: "common", timing: "night", needsTarget: true,
+    lowCardTip: "Your card is low. This can get you a better one.",
     description: "Once: secretly trade cards with someone. They find out in the morning." },
   shield: { label: "Shield", rarity: "common", timing: "vote", claimable: true,
     description: "Once: play it after everyone has voted, and you're safe for the night." },
@@ -208,6 +210,7 @@ const ABILITIES = {
   silence: { label: "Silence", rarity: "uncommon", timing: "night", needsTarget: true,
     description: "Once: one player can't vote tonight." },
   reshuffle: { label: "Reshuffle", rarity: "rare", timing: "night",
+    lowCardTip: "Your card is low. A new deal could get you a better one.",
     description: "Once: collect everyone's cards and deal them again." },
   mirror: { label: "Mirror", rarity: "rare", timing: "passive", claimable: true,
     description: "The first ability used on you hits its user instead." }
@@ -218,6 +221,14 @@ const RARITY = {
   uncommonMin: 1,
   uncommonMax: 2,
   rareChance: 0.2      // chance that a game has one rare ability
+};
+
+// When you can play each kind of ability (its timing above).
+const ABILITY_TIMING = {
+  night: "You can play it any evening, just before the vote.",
+  vote: "You'll be asked each night, once everyone has voted.",
+  show: "To play it, talk to someone and choose Reveal a card.",
+  passive: "It works by itself. You don't need to do anything."
 };
 
 // Numbers used by abilities and by the AIs when they decide to use one.
@@ -1124,12 +1135,13 @@ const VOICE = {
   opening: "The speaker in the ceiling crackles. \"Sit down. I have your votes.\"",
   shield: "\"{name} has played the Shield. Votes for {name} do not count tonight.\"",
   lastVote: "The voice stops. Paper rustles. \"One more.\"",
+  decidingVote: "The voice stops. Paper rustles. \"This one decides it.\"",
   decided: "\"{name}. It's time.\"",
   revote: "\"A tie. Vote again. {names} may not vote.\"",
-  stuck: "\"A tie, and nobody left to break it. Then you will draw stones.\"",
-  draw: "\"Still a tie. Then luck will decide. Bring out the bag.\"",
-  drawing: "A cloth bag goes round. Everyone in danger puts a hand in. One stone is black.",
-  black: "\"{name}. Open your hand.\"",
+  stuck: "\"A tie, and nobody left to break it. Then I will choose.\"",
+  stillTied: "\"Still a tie. You had your chance. I will choose.\"",
+  choosing: "Nobody breathes. Something in the dark is looking at each of you in turn.",
+  picked: "\"{name}. They trust you the least. So you are mine.\"",
   none: "\"No votes left to count. Then I choose. {name}.\""
 };
 
