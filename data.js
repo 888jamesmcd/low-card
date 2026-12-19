@@ -37,7 +37,9 @@ const DECKS = {
 const LOW_CARDS = {
   dealChance: 0.6,       // the chance that you're dealt one
   nervesPerNight: 0.5,   // how much weaker it makes someone look, for each night after the first
-  maxNerves: 1.5         // it never goes above this
+  maxNerves: 1.5,        // it never goes above this
+  knownPoints: 1,        // how much more an AI goes after a low card it has seen, or believes
+  refusedPoints: 1       // and how much more it goes after someone who wouldn't say
 };
 
 // First names for the AI players. Shuffled each game.
@@ -65,8 +67,13 @@ const RELATIONSHIP = {
   brokenPromise: -3,   // toward someone who promised, then voted against you
   doublePromise: -3,   // toward someone caught promising their vote to two people
   believedHighCard: 2, // toward someone who tells me they have a high card, if I believe it
-  caughtLying: -3,     // toward someone you personally catch in a lie about their card
-  exposedByFlip: -2,   // toward someone who told me a lie that a flip has now exposed
+  caughtLying: -4,     // toward someone you personally catch in a lie about their card
+  exposedByFlip: -3,   // toward someone who told me a lie that a flip has now exposed
+  liedInDeal: -2,      // on top of that, if you lied when they wanted your card before helping you
+  refusedCard: -1,     // toward someone who won't say what card they have
+  sharedAbility: 1,    // toward you, for telling someone your ability, if they believe it
+  gaveAbility: 3,      // toward you, for giving someone your ability
+  savedMe: 4,          // toward someone who played their Shield on you
   fakedReaction: -1,   // toward someone whose real card I see, if their reaction was an act
   showedCard: 2,       // toward someone who showed you their real card
   revealedTo: 2,       // toward the person you chose in the day 3 reveal
@@ -196,7 +203,7 @@ const ABILITIES = {
     lowCardTip: "Your card is low. This can get you a better one.",
     description: "Once: secretly trade cards with someone. They find out in the morning." },
   shield: { label: "Shield", rarity: "common", timing: "vote", claimable: true,
-    description: "Once: play it after everyone has voted, and you're safe for the night." },
+    description: "Once: play it after everyone has voted, to keep yourself or someone else safe for the night." },
   doubleVote: { label: "Double vote", rarity: "common", timing: "night",
     description: "Once: your vote counts twice tonight." },
   eavesdrop: { label: "Eavesdrop", rarity: "common", timing: "night", needsTarget: true,
@@ -237,6 +244,9 @@ const ABILITY_NUMBERS = {
   doubleVoteWeight: 2,
   shieldSense: 0.75,   // chance an AI plays its Shield on a night it would be voted out
   shieldPanic: 0.1,    // chance it wastes it on a night with some votes, but not enough
+  shieldFriend: 0.5,   // chance it plays it on a friend who would be voted out, if it's safe itself
+  shieldFriendFrom: 4, // who counts as a friend: anyone it likes this much
+  shieldAllyFrom: 2,   //   or someone in its alliance that it likes this much
   shieldFear: 2,       // taken off the vote score of someone believed to have Shield
   hostileFrom: -3      // AIs use hostile abilities on a rival at this score or below
 };
@@ -603,6 +613,67 @@ const LINES = {
     "\"Maybe. But I'm not promising you anything.\"",
     "{name} shrugs. \"I've got my own ideas about tonight.\""
   ],
+  // When someone wants to know your card before they'll help you. {other} is who
+  // you want them to vote for.
+  demandVote: [
+    "\"{other}? I'll consider it. But tell me what card you have.\"",
+    "\"Maybe. What are you holding? I'm not risking my neck for a stranger.\"",
+    "{name} weighs it up. \"{other}. Perhaps. Your card first.\"",
+    "\"I could be talked into {other}. Start with your number.\"",
+    "\"Before I say yes to {other}, I want to know who I'm standing next to. Your card?\""
+  ],
+  demandCard: [
+    "\"You first.\"",
+    "\"I'll tell you mine when you've told me yours.\"",
+    "{name} folds their arms. \"Fair's fair. What's yours?\"",
+    "\"Why do you want to know? Tell me yours, then we'll talk.\"",
+    "\"Nothing's free in here. Your number for mine.\""
+  ],
+  demandJoin: [
+    "\"The others will ask me what you're holding. So what is it?\"",
+    "\"We don't let anyone in blind. Your card.\"",
+    "{name} glances over their shoulder. \"Maybe. What do you have?\"",
+    "\"If I bring you in, it's my name on it. Tell me your card.\"",
+    "\"There's a price for a seat with us. Your number.\""
+  ],
+  demandRefused: [
+    "\"Then we're done here.\"",
+    "\"That tells me enough.\"",
+    "{name} nods slowly. \"So it's low.\"",
+    "\"People with nothing to hide don't say that.\"",
+    "\"Fine. I'll make up my own mind about you.\""
+  ],
+  demandTooLow: [
+    "\"That low? Then why would I stand next to you?\"",
+    "\"Thank you for being honest. The answer's no.\"",
+    "{name} winces. \"I can't carry you. I'm sorry.\"",
+    "\"With that card, it should be your name I'm writing down.\"",
+    "\"You should have kept that to yourself.\""
+  ],
+  demandDoubted: [
+    "\"I don't believe you. So no.\"",
+    "\"Show me, or don't waste my time.\"",
+    "{name} studies your face for too long. \"No.\"",
+    "\"Everyone says that. Everyone's lying.\"",
+    "\"Then you won't mind if I ask around first.\""
+  ],
+  // When you give them your ability.
+  replyGift: [
+    "\"You're giving me the {ability}? I won't forget this.\"",
+    "\"The {ability}. Are you sure? There's no giving it back.\"",
+    "{name} closes their hand around it. \"Nobody has ever given me anything in here.\"",
+    "\"Why would you... no. Thank you. I'll use the {ability} well.\"",
+    "\"Then we're in this together now. You know that, don't you?\""
+  ],
+  // When someone stops you in the corridor to ask about your card.
+  approach: [
+    "\"Stop. Show me your card.\"",
+    "{name} steps into the doorway. \"You haven't told me what you're holding. Why is that?\"",
+    "\"Everyone's talking about you. Turn it over. Let me see.\"",
+    "{name} catches your sleeve. \"Your card. Now, while nobody's looking.\"",
+    "\"I've asked the others. Now I'm asking you. What do you have?\"",
+    "{name} has been waiting for you. \"One of us is lying about their card. Show me it isn't you.\""
+  ],
   // When you share information. {other} is who it's about.
   tellThanks: [
     "\"I didn't know that. Thank you.\"",
@@ -918,10 +989,19 @@ const ALLIANCES = {
   joinFrom: 1,         // AIs join up when they get on at least this well
   stayFrom: 0,         // anyone who drops below this is out
   inviteFrom: 2,       // an AI will team up with you at this score or above
-  switchFrom: 4,       // an AI will leave its alliance for you at this score
-  walkedOut: -2,       // how your old allies feel about you if you leave them for someone else
+  walkedOut: -2,       // how your old allies feel about you if you leave them
+
+  // Being in more than one alliance at once.
+  maxEach: 3,          // the most alliances one person can be in
+  secondFrom: 3,       // an AI will join a second one at this score or above
+  secondChance: 0.15,  // chance each evening that an AI looks for a second one
+  foundOutChance: 0.35,  // chance each evening of being found out, for each extra
+                       // alliance. The first evening is always safe
+  foundOut: -4,        // how everyone in their alliances feels about someone who's found out
+  heardAboutIt: -1,    // how everyone else feels about them
   turnedAway: -1,      // how someone feels about you if you won't let them join yours
-  names: ["the Lamplighters", "the Night Shift", "the Choir", "the Locked Ward", "the Third Floor"]
+  names: ["the Lamplighters", "the Night Shift", "the Choir", "the Locked Ward", "the Third Floor",
+    "the Candle Club", "the Back Stairs", "the Quiet Table", "the Long Corridor"]
 };
 
 // ---------------------------------------------------------------
@@ -934,7 +1014,11 @@ const CHAT = {
   abilityFrom: 2,        // they tell you their real ability at this score or above
   sharePlanFrom: 1,      // they say who they're voting for at this score or above
   // They agree to vote with you if (trust in you - feeling for the target) is this or more.
-  agreeFrom: 2
+  agreeFrom: 2,
+  freeVoteFrom: 2,       // below this, they want to know your card before they'll vote with you
+  approachChance: 0.45,  // chance after each conversation that someone stops you to ask about your card
+  approachesPerDay: 1,
+  bluffCaughtChance: 0.25  // chance each evening that someone sees through a bluff about your ability
 };
 
 // Your web of who's with whom (see web.js).
@@ -1000,6 +1084,12 @@ const YOUR_LINES = {
   promise: ["I won't vote for you tonight. I promise.", "You're safe from me tonight."],
   agreeVote: ["All right. I'll vote for {other} with you.", "{other}. I'm in."],
   alliance: ["Let's stick together, you and me.", "I want us to be in this together. An alliance."],
+  joinAlliance: ["I know who you're with. Let me in.", "I want to join you. All of you."],
+  bringAlliance: ["Come in with us. We look after each other.", "We have room for one more. I want it to be you."],
+  startAlliance: ["Let's stick together, you and me.", "I want us to be in this together. An alliance."],
+  shareAbility: ["I have the {ability}. Now you know.", "I'm telling you this because I trust you. I've got the {ability}."],
+  giveAbility: ["Take my {ability}. I want you to have it.", "Here. The {ability}. It's yours now."],
+  wontSay: ["I'd rather not say.", "My card is my business.", "Not today."],
   askCard: ["What card do you have?", "What are you holding? Honestly."],
   askAbility: ["What's your ability?", "What can you do that the rest of us can't?"],
   trouble: ["I think I'm in trouble.", "I've got a bad feeling about tonight. Is it me?", "I think they're coming for me."],
@@ -1133,7 +1223,7 @@ const TAKEN_SCENES_YOU = [
 // What the voice in the ceiling says while it reads the votes.
 const VOICE = {
   opening: "The speaker in the ceiling crackles. \"Sit down. I have your votes.\"",
-  shield: "\"{name} has played the Shield. Votes for {name} do not count tonight.\"",
+  shield: "\"{name} is under a Shield. Votes for {name} do not count tonight.\"",
   lastVote: "The voice stops. Paper rustles. \"One more.\"",
   decidingVote: "The voice stops. Paper rustles. \"This one decides it.\"",
   decided: "\"{name}. It's time.\"",

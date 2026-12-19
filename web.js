@@ -25,12 +25,14 @@ function isAllianceKnown(alliance) {
     getPairs(alliance.memberIds).every(([idA, idB]) => findLink(idA, idB, "known"));
 }
 
-// Puts a group in your web. Anything known that no longer fits becomes old.
+// Puts a group in your web. If news about these people shows that somebody they
+// used to be with isn't with them any more, that link becomes old. Someone can
+// still be in another group as well.
 // Returns true if any of it was new.
 function learnGroup(memberIds, tellerId) {
   for (const link of game.web.links) {
     const isBroken = memberIds.includes(link.idA) !== memberIds.includes(link.idB);
-    if (link.kind === "known" && isBroken) link.kind = "old";
+    if (link.kind === "known" && isBroken && !inSameAlliance(link.idA, link.idB)) link.kind = "old";
   }
   let isNews = false;
   for (const [idA, idB] of getPairs(memberIds)) {
@@ -44,13 +46,13 @@ function learnGroup(memberIds, tellerId) {
   return isNews;
 }
 
-// Keeps your own alliance up to date in your web. Because the links are stored,
+// Keeps your own alliances up to date in your web. Because the links are stored,
 // you still know who your old allies were with after you leave them.
 function updateMyLinks() {
   const human = getHuman();
   if (!human || !human.alive) return;
-  const mine = getAlliance(human.id);
-  learnGroup(mine ? [...mine.memberIds] : [human.id], human.id);
+  learnGroup([human.id], human.id);   // anyone you're no longer with
+  for (const mine of getAlliances(human.id)) learnGroup([...mine.memberIds], human.id);
 }
 
 // Somebody tells you who is together. Guesses that turn out to be wrong go.
@@ -58,7 +60,7 @@ function updateMyLinks() {
 function revealGroup(memberIds, tellerId) {
   if (memberIds.includes(getHuman().id)) return;   // you know your own already
   const isWrong = link => link.kind === "observed" &&
-    memberIds.includes(link.idA) !== memberIds.includes(link.idB);
+    memberIds.includes(link.idA) !== memberIds.includes(link.idB) && !inSameAlliance(link.idA, link.idB);
   for (const link of game.web.links.filter(isWrong)) {
     game.web.news.push(`Crossed off your web: ${joinNames([link.idA, link.idB])}.`);
   }
@@ -114,13 +116,19 @@ function observeTalks() {
 // DRAWING THE WEB (reads `game`, never changes it)
 // ---------------------------------------------------------------
 
-// Sorts the known links into groups: lists of ids who are all together.
+// Sorts the known links into groups: lists of ids who are all together. Someone
+// who is in two alliances turns up in two groups.
 function getKnownGroups() {
+  const alive = alivePlayers().map(player => player.id);
   const groups = [];
-  for (const player of alivePlayers()) {
-    if (groups.some(group => group.includes(player.id))) continue;
-    const friends = alivePlayers().filter(other => findLink(player.id, other.id, "known"));
-    if (friends.length > 0) groups.push([player, ...friends].map(member => member.id).sort((a, b) => a - b));
+  for (const [idA, idB] of getPairs(alive)) {
+    if (!findLink(idA, idB, "known")) continue;
+    if (groups.some(group => group.includes(idA) && group.includes(idB))) continue;
+    const group = [idA, idB];
+    for (const id of alive) {
+      if (!group.includes(id) && group.every(memberId => findLink(id, memberId, "known"))) group.push(id);
+    }
+    groups.push(group.sort((a, b) => a - b));
   }
   return groups;
 }
@@ -136,7 +144,7 @@ function makeSvg(tag, attributes, text) {
 // The panel: the web itself, what the lines mean, and how you know.
 function renderWeb(container) {
   const human = getHuman();
-  const mine = human.alive ? getAlliance(human.id) : null;
+  const mine = human.alive ? getAlliances(human.id) : [];
   const panel = addBox(container, "panel web");
   panel.append(makeElement("h3", "Who's with whom"));
   panel.append(drawWeb());
@@ -147,13 +155,27 @@ function renderWeb(container) {
   key.append(makeElement("span", "Over", "old"));
   key.append(makeElement("span", "Your observations", "observed"));
 
-  if (mine) {
-    const target = mine.targetId === null ? null : getPlayer(mine.targetId);
-    panel.append(makeElement("p", `You're in ${mine.name}, with ` +
-      `${joinNames(mine.memberIds.filter(id => id !== human.id))}.`));
-    if (target && target.alive) panel.append(makeElement("p", `They want ${target.name} gone tonight.`, "gold"));
+  for (const alliance of mine) renderMyAlliance(panel, alliance);
+  if (mine.length > 1) {
+    panel.append(makeElement("p", `You're in ${mine.length} alliances, and none of them know. ` +
+      `${describeFoundOutChance()}. They'd all ` +
+      `throw you out (${formatScore(ALLIANCES.foundOut)} trust), and everyone would hear.`, "warning small"));
   }
   panel.append(makeList([...game.allianceNews, ...describeWeb()], "muted small"));
+}
+
+// One of your alliances: who's in it, who they want gone, and the way out.
+function renderMyAlliance(panel, alliance) {
+  const human = getHuman();
+  const box = addBox(panel, "my-alliance");
+  const target = alliance.targetId === null ? null : getPlayer(alliance.targetId);
+  box.append(makeElement("p", `You're in ${alliance.name}, with ` +
+    `${joinNames(alliance.memberIds.filter(id => id !== human.id))}.`));
+  if (target && target.alive) box.append(makeElement("p", `They want ${target.name} gone tonight.`, "gold"));
+  if (["day", "evening"].includes(game.screen)) {
+    box.append(makeButton(`Leave (${formatScore(ALLIANCES.walkedOut)} trust)`,
+      () => leaveAlliance(alliance), "small-button"));
+  }
 }
 
 // Puts the web into words, for the list under it.

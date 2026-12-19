@@ -107,7 +107,9 @@ function newSetupState(playerCount) {
     promises: [],             // every promise: { day, fromId, toId, exposed }
     alliances: [],            // groups: { name, memberIds, targetId }
     allianceNews: [],         // changes to your own alliance since yesterday evening
-    joinRequests: [],         // ids of people who want to join your alliance tonight
+    joinRequests: [],         // who wants to join yours tonight: { playerId, allianceName }
+    twoTimingSince: {},       // the day each person was first in two alliances at once
+    scandals: [],             // anyone found out today, for the evening screen
     // Who you think is with whom (see web.js). settledOn is the day each person
     // told you who they're with, and news is what has just changed.
     web: { links: [], settledOn: {}, news: [] },
@@ -124,6 +126,8 @@ function newSetupState(playerCount) {
     moveUsed: false,          // whether you have used your one move
     talkingToId: null,        // whose portrait you clicked
     chats: {},                // today's conversations: chats[id] (see newChat in chat.js)
+    approach: null,           // somebody stopping you to ask about your card (see pickApproach)
+    approachedBy: [],         // who has done that today
     partnersToday: [],        // who you've started conversations with today
     openMenu: null,           // which list of choices is open in a conversation
     tellAboutId: null,        // who you're about to share information about
@@ -176,12 +180,15 @@ function dealPlayers(withHuman) {
       knownCard: cards[id],                 // the card they think they have
       ability: abilities[id],               // a key from ABILITIES in data.js
       abilityUsed: false,
+      spareAbilities: [],                   // any others they have, waiting their turn (see giveAbility)
+      gaveAbilityTo: null,                  // who they gave theirs to, if anyone
       alive: true,
       reaction: null,                       // a key from REACTIONS in data.js
       lieCard: null,                        // the false number it is claiming, if any
       // What this player has been told, and the cards they have been shown.
       // seen is like { playerId: card } and abilityClaims { playerId: ability }.
-      memory: { claims: [], promises: [], seen: {}, abilityClaims: {} }
+      // refused has the id of anyone who wouldn't tell them their card.
+      memory: { claims: [], promises: [], seen: {}, abilityClaims: {}, refused: [] }
     });
   }
   game.day = 1;
@@ -455,10 +462,12 @@ function isAllysRival(voter, target) {
 // Returns each part as well as the total, so we can explain the vote later.
 function scoreVote(voter, target) {
   const score = scoreAlone(voter, target);
-  const alliance = getAlliance(voter.id);
   score.alliance = 0;
-  if (alliance && alliance.targetId === target.id) score.alliance = VOTING.alliancePoints;
-  if (alliance && alliance.memberIds.includes(target.id)) score.alliance = VOTING.memberPoints;
+  if (getAlliances(voter.id).some(alliance => alliance.targetId === target.id)) {
+    score.alliance += VOTING.alliancePoints;
+  }
+  // With two alliances, the target of one can be a member of the other.
+  if (inSameAlliance(voter.id, target.id)) score.alliance += VOTING.memberPoints;
   score.total += score.alliance;
   return score;
 }
@@ -477,6 +486,10 @@ function scoreAlone(voter, target) {
   if (estimate.isGuess && impressionLasts) weakness += reaction.weakness;
 
   weakness += getNerves(target);
+  // People go after a low card they're sure about, and anyone who won't say.
+  const likelyCard = getLikelyCard(voter, target);
+  if (likelyCard !== null && getCardThird(likelyCard) === "low") weakness += LOW_CARDS.knownPoints;
+  if (likelyCard === null && voter.memory.refused.includes(target.id)) weakness += LOW_CARDS.refusedPoints;
 
   const dislike = -getRelationship(voter.id, target.id) * weights.dislike;
   let threat = isThreat(voter, target) ? VOTING.threatPoints : 0;
@@ -562,14 +575,18 @@ function beginDay() {
   game.moveUsed = false;
   game.reply = null;
   game.chats = {};
+  game.approach = null;
+  game.approachedBy = [];
   game.partnersToday = [];
   game.tip = null;
   game.morningNote = null;
+  game.scandals = [];
   game.nightNotes = [];
   game.silencedIds = [];
   game.doubleVoterIds = [];
   closeTalk();
   checkCards();
+  for (const player of alivePlayers()) takeNextAbility(player);
 }
 
 // Everyone looks at their card in the morning, and notices if it was swapped.
@@ -669,6 +686,7 @@ function finishDay() {
   updateAlliances();
   compareStories();
   observeTalks();
+  checkMyBluffs();
   game.tip = pickTip();
 }
 
@@ -747,9 +765,17 @@ function applyOutcome(speaker, listener, outcome, starterId) {
   if (outcome.type === "promise") makePromise(speaker, listener);
   if (outcome.type === "gossip") hearGossip(speaker, listener, outcome.gossip);
   if (outcome.type === "show") seeCard(speaker, listener, outcome);
-  if (outcome.type === "alliance") teamUp(speaker);
+  if (outcome.type === "alliance") teamUp(speaker, outcome.how, outcome.allianceName);
   if (outcome.type === "pact") makePact(speaker, listener, outcome.targetId);
   if (outcome.type === "abilityClaim") listener.memory.abilityClaims[speaker.id] = outcome.ability;
+  if (outcome.type === "abilityClaim" && speaker.isHuman && believesAbility(listener, speaker, outcome.ability)) {
+    changeRelationship(listener.id, speaker.id, RELATIONSHIP.sharedAbility);
+  }
+  if (outcome.type === "gift") giveAbility(speaker, listener);
+  if (outcome.type === "wontSay") {
+    changeRelationship(listener.id, speaker.id, RELATIONSHIP.refusedCard);
+    if (!listener.memory.refused.includes(speaker.id)) listener.memory.refused.push(speaker.id);
+  }
   if (outcome.type === "told") hearFromYou(listener, outcome);
   if (outcome.answer === "troubleCold") {
     changeRelationship(speaker.id, listener.id, RELATIONSHIP.lookedScared);
@@ -900,6 +926,7 @@ function discoverCard(viewer, target) {
   const alreadyKnew = getSeenCard(viewer, target) === target.card;   // old news
   if (wasLiedTo && !alreadyKnew) {
     changeRelationship(viewer.id, target.id, RELATIONSHIP.caughtLying);
+    if (hasLiedInDeal(target.id, viewer.id)) changeRelationship(viewer.id, target.id, RELATIONSHIP.liedInDeal);
   }
   learnCard(viewer, target.id, target.card);
 }
@@ -914,6 +941,61 @@ function chooseAbilityClaim(ai, listener) {
   if (ai.ability === "shield") return null;   // it's used up, and everyone saw
   const lies = Math.random() >= PERSONALITIES[ai.personality].honesty;
   return lies ? "shield" : null;
+}
+
+// You give your ability away. The other person can really use it, and you can't
+// any more. They play yours first, and their own waits until it's been used.
+function giveAbility(giver, receiver) {
+  const key = giver.ability;
+  giver.abilityUsed = true;
+  giver.gaveAbilityTo = receiver.id;
+  const isPassive = ABILITIES[key].timing === "passive";
+  if (isPassive && !receiver.abilityUsed) {
+    receiver.spareAbilities.push(key);   // this kind works while it waits
+  } else {
+    if (!receiver.abilityUsed) receiver.spareAbilities.push(receiver.ability);
+    receiver.ability = key;
+    receiver.abilityUsed = false;
+  }
+  delete receiver.memory.abilityClaims[giver.id];
+  giver.memory.abilityClaims[receiver.id] = key;
+  changeRelationship(receiver.id, giver.id, RELATIONSHIP.gaveAbility);
+}
+
+// In the morning, anyone who has used their ability moves on to the next one
+// they have. Passive ones stay where they are, because they work anyway.
+function takeNextAbility(player) {
+  const next = player.spareAbilities.find(key => ABILITIES[key].timing !== "passive");
+  if (!player.abilityUsed || next === undefined) return;
+  player.spareAbilities.splice(player.spareAbilities.indexOf(next), 1);
+  player.ability = next;
+  player.abilityUsed = false;
+}
+
+// Does this player have a passive ability that still works?
+function hasPassive(player, key) {
+  return (player.ability === key && !player.abilityUsed) || player.spareAbilities.includes(key);
+}
+
+// Uses up a passive ability.
+function usePassive(player, key) {
+  if (player.ability === key && !player.abilityUsed) player.abilityUsed = true;
+  else player.spareAbilities.splice(player.spareAbilities.indexOf(key), 1);
+}
+
+// If you've bluffed about your ability, people may see through it in the evening.
+function checkMyBluffs() {
+  const human = getHuman();
+  if (!human || !human.alive) return;
+  for (const ai of alivePlayers().filter(player => !player.isHuman)) {
+    const claim = ai.memory.abilityClaims[human.id];
+    const isTrue = claim === human.ability && human.gaveAbilityTo === null;
+    if (!claim || isTrue || Math.random() >= CHAT.bluffCaughtChance) continue;
+    delete ai.memory.abilityClaims[human.id];
+    changeRelationship(ai.id, human.id, RELATIONSHIP.caughtLying);
+    game.scandals.push(`${ai.name} has worked out that you don't have the ${ABILITIES[claim].label} ` +
+      `(${formatScore(RELATIONSHIP.caughtLying)} trust).`);
+  }
 }
 
 // Does this AI believe that a player has a certain ability?
@@ -1073,7 +1155,7 @@ function showReply(speaker, listener, outcome) {
 function pickReplyLine(ai, outcome) {
   const situations = {
     good: "replyGood", clash: "clash", promise: "replyPromise", show: "replyShow",
-    pact: "replyAgreed"
+    pact: "replyAgreed", gift: "replyGift"
   };
   let situation = situations[outcome.type];
 
@@ -1105,6 +1187,11 @@ function pickReplyLine(ai, outcome) {
 // Ends your day: the AIs finish talking and you see the evening summary.
 function endDay() {
   finishChat();
+  if (game.approach) {   // somebody stops you first
+    game.approach.endsDay = true;
+    render();
+    return;
+  }
   finishDay();
   game.screen = "evening";
   render();
@@ -1361,9 +1448,9 @@ function useAbility(user, target) {
   const key = user.ability;
 
   // A mirror turns the ability back on whoever used it.
-  const isReflected = target !== null && target.ability === "mirror" && !target.abilityUsed;
+  const isReflected = target !== null && hasPassive(target, "mirror");
   if (isReflected) {
-    target.abilityUsed = true;
+    usePassive(target, "mirror");
     if (user.isHuman) addNote(`${target.name} has the Mirror. Your ability bounced back.`, false, "mirror");
     if (target.isHuman) addNote(`Your Mirror turned ${user.name}'s ${ABILITIES[key].label} back on them.`, false, "mirror");
     [user, target] = [target, user];
@@ -1452,6 +1539,7 @@ function useReshuffle(user) {
     player.lieCard = null;
     player.memory.claims = [];
     player.memory.seen = {};
+    player.memory.refused = [];
   });
   for (const talk of game.talks) talk.isStale = true;
   game.reshuffled = true;
@@ -1578,6 +1666,12 @@ function findLiars(holder) {
     game.talks.some(talk => talk.speakerId === player.id && isClaimOf(talk, holder.card)));
 }
 
+// Did this player lie about their card to get something out of the listener?
+function hasLiedInDeal(liarId, listenerId) {
+  return game.talks.some(talk => talk.speakerId === liarId && talk.listenerId === listenerId &&
+    talk.outcome.isDeal && !talk.wasTrue && !talk.isStale && talk.outcome.type !== "wontSay");
+}
+
 // Anyone the liar told in person trusts them less. People who only heard it
 // as gossip let it go, so one lie doesn't turn the whole room against you.
 function punishLiars(liars, card) {
@@ -1586,7 +1680,9 @@ function punishLiars(liars, card) {
       if (other.id === liar.id) continue;
       const wasTold = game.talks.some(talk => talk.speakerId === liar.id &&
         talk.listenerId === other.id && isClaimOf(talk, card));
-      if (wasTold) changeRelationship(other.id, liar.id, RELATIONSHIP.exposedByFlip);
+      if (!wasTold) continue;
+      changeRelationship(other.id, liar.id, RELATIONSHIP.exposedByFlip);
+      if (hasLiedInDeal(liar.id, other.id)) changeRelationship(other.id, liar.id, RELATIONSHIP.liedInDeal);
     }
   }
 }
@@ -1611,28 +1707,52 @@ function canPlayShield(player) {
 }
 
 // Everyone with a Shield decides whether to play it, now that the votes are in.
-// Nobody has heard them yet. Returns the ids of everyone who did.
-function playShields(votes, humanPlays) {
-  const playedIds = [];
-  const play = player => {
-    if (playedIds.length >= alivePlayers().length - 1) return;   // somebody always goes
+// Nobody has heard them yet. It can be played on yourself or on someone else.
+// Returns the ids of everyone who was saved.
+//   humanSavesId: who you're playing yours on, or null to keep it
+function playShields(votes, humanSavesId) {
+  const savedIds = [];
+  const play = (player, saved) => {
+    // Somebody always goes, and one Shield is enough for anyone.
+    if (savedIds.length >= alivePlayers().length - 1 || savedIds.includes(saved.id)) return;
     player.abilityUsed = true;
-    playedIds.push(player.id);
-    addNote(player.isHuman ? "You played your Shield. Votes for you don't count tonight."
-      : `${player.name} played a Shield. Votes for ${player.name} don't count tonight.`, true, "shield");
+    savedIds.push(saved.id);
+    const isOwn = player === saved;
+    const who = player.isHuman ? `You played your Shield${isOwn ? "" : ` on ${saved.name}`}`
+      : `${player.name} played a Shield${isOwn ? "" : ` on ${saved.isHuman ? "you" : saved.name}`}`;
+    addNote(`${who}. Votes for ${saved.isHuman ? "you" : saved.name} don't count tonight.`, true, "shield");
+    if (!isOwn) changeRelationship(saved.id, player.id, RELATIONSHIP.savedMe);
     // Everyone now knows who had it, and that it's used up.
     for (const other of game.players) delete other.memory.abilityClaims[player.id];
   };
 
-  if (humanPlays && canPlayShield(getHuman())) play(getHuman());
+  if (humanSavesId !== null && canPlayShield(getHuman())) play(getHuman(), getPlayer(humanSavesId));
   for (const ai of shuffle(alivePlayers().filter(player => !player.isHuman && canPlayShield(player)))) {
     // AIs have a good sense of when they're in danger, but not a perfect one.
     const isTarget = votes.some(vote => vote.targetId === ai.id);
-    const isInDanger = findTop(votes, playedIds).includes(ai.id);
+    const topIds = findTop(votes, savedIds);
+    const isInDanger = topIds.includes(ai.id);
     const chance = isInDanger ? ABILITY_NUMBERS.shieldSense : isTarget ? ABILITY_NUMBERS.shieldPanic : 0;
-    if (Math.random() < chance) play(ai);
+    if (Math.random() < chance) {
+      play(ai, ai);
+      continue;
+    }
+    // If they're safe themselves, they may save a friend.
+    const votedFor = votes.filter(vote => vote.voterId === ai.id).map(vote => vote.targetId);
+    const friendId = topIds.find(id => !votedFor.includes(id) && isWorthSaving(ai, id));
+    if (!isInDanger && friendId !== undefined && Math.random() < ABILITY_NUMBERS.shieldFriend) {
+      play(ai, getPlayer(friendId));
+    }
   }
-  return playedIds;
+  return savedIds;
+}
+
+// Would this AI use its Shield on someone else? Only for an ally it likes, or a
+// very good friend.
+function isWorthSaving(ai, id) {
+  const feeling = getRelationship(ai.id, id);
+  return feeling >= ABILITY_NUMBERS.shieldFriendFrom ||
+    (inSameAlliance(ai.id, id) && feeling >= ABILITY_NUMBERS.shieldAllyFrom);
 }
 
 // Counts the votes and finds who got the most, leaving out anyone who played a
@@ -1644,8 +1764,8 @@ function findTop(votes, savedIds) {
 // Everyone votes. If one person is out in front they're taken; if it's a tie,
 // game.lastNight.takenId stays null and runRevote() comes next.
 // humanTargetId is who you clicked, or null if you can't vote.
-// playsShield is true if you're playing your Shield.
-function startNight(humanTargetId, playsShield = false) {
+// shieldForId is who you're playing your Shield on, or null.
+function startNight(humanTargetId, shieldForId = null) {
   const votes = [];
   for (const voter of alivePlayers()) {
     if (game.silencedIds.includes(voter.id)) continue;
@@ -1653,7 +1773,7 @@ function startNight(humanTargetId, playsShield = false) {
     else if (humanTargetId !== null) votes.push({ voterId: voter.id, targetId: humanTargetId });
   }
 
-  const savedIds = playShields(votes, playsShield);
+  const savedIds = playShields(votes, shieldForId);
   const topIds = findTop(votes, savedIds);
   game.lastNight = {
     votes: votes,
@@ -1661,7 +1781,7 @@ function startNight(humanTargetId, playsShield = false) {
     revotes: [],                // the second vote, if there was a tie
     tiedIds: topIds.length > 1 ? topIds : [],
     wasPicked: false,           // true if the second vote tied too, so the voice picked
-    savedIds: savedIds,         // who played a Shield
+    savedIds: savedIds,         // who was saved by a Shield
     doubleVoterIds: game.doubleVoterIds,
     takenId: null,
     liarIds: []
@@ -1702,7 +1822,7 @@ function pickRevote(voter, tiedIds) {
 }
 
 // The last resort: the voice picks whoever the others trust the least. It can be
-// anyone, tied or not, unless they played a Shield tonight. It's only chance if
+// anyone, tied or not, unless a Shield saved them tonight. It's only chance if
 // people are trusted exactly the same.
 function pickLeastTrusted() {
   const night = game.lastNight;
@@ -1753,14 +1873,14 @@ function castVote(humanTargetId) {
     game.screen = "shield";
     render();
   } else {
-    closeVote(false);
+    closeVote(null);
   }
 }
 
 // The votes are in, and you've decided whether to play your Shield if you have
-// one. Shows any Shields that were played, then the votes are read out.
-function closeVote(playsShield) {
-  startNight(game.myVote, playsShield);
+// one, and on who. Shows any Shields that were played, then the votes are read out.
+function closeVote(shieldForId) {
+  startNight(game.myVote, shieldForId);
   showPlays(game.nightNotes.filter(note => note.ability === "shield"), "reading");
 }
 
@@ -2044,7 +2164,7 @@ function continueAfterFlip() {
 
 // Returns what a player's Spare key adds at the door, or 0 without one.
 function getKeyBonus(player) {
-  return player.ability === "spareKey" ? ABILITY_NUMBERS.spareKeyBonus : 0;
+  return hasPassive(player, "spareKey") ? ABILITY_NUMBERS.spareKeyBonus : 0;
 }
 
 // Adds up the finalists' cards and checks them against the target.
@@ -2133,6 +2253,8 @@ function describeOutcome(talk) {
   if (outcome.type === "good") return "good talk";
   if (outcome.type === "alliance") return "teams up";
   if (outcome.type === "noAlliance") return "won't team up";
+  if (outcome.type === "gift") return "gives away their ability";
+  if (outcome.type === "wontSay") return "refuses to say what card they have";
   if (outcome.type === "plan") return `plans to vote for ${getPlayer(outcome.targetId).name}`;
   if (outcome.type === "noPlan") return "won't say who they're voting for";
   if (outcome.type === "pact") return `agrees to vote for ${getPlayer(outcome.targetId).name}`;
@@ -2445,7 +2567,8 @@ function renderMyAbility(container) {
   const box = addBox(container, `my-ability${human.abilityUsed ? " used" : ""}`);
   const heading = addBox(box, "heading-row");
   heading.append(makeElement("h3", "Your ability"));
-  const status = human.abilityUsed ? "Used" : ability.timing === "passive" ? "Always on" : "Ready to play";
+  const status = human.gaveAbilityTo !== null ? `Given to ${getPlayer(human.gaveAbilityTo).name}`
+    : human.abilityUsed ? "Used" : ability.timing === "passive" ? "Always on" : "Ready to play";
   heading.append(makeElement("span", status, "small"));
   box.append(makeElement("p", ability.label, "ability-name"));
   box.append(makeElement("p", ability.description));
@@ -2617,9 +2740,12 @@ function makeRevealList() {
 
 // Day screen: talk to people, use your move, and see what you know.
 function renderDay(container) {
-  const { left, main, sidebar } = makeLayout(container, openTalk);
+  // You can't do anything else until you've answered someone who stops you.
+  const { left, main, sidebar } = makeLayout(container, game.approach ? null : openTalk);
 
-  if (game.talkingToId !== null) {
+  if (game.approach) {
+    renderApproach(main);
+  } else if (game.talkingToId !== null) {
     renderTalkPanel(main);
   } else if (game.reply) {
     main.append(makeElement("h2", getPlayer(game.reply.fromId).name));
@@ -2636,7 +2762,7 @@ function renderDay(container) {
 
   renderVisits(addBox(left, "panel"));
   renderStatusLine(left);
-  renderSidebar(sidebar, [["End the day", endDay]]);
+  renderSidebar(sidebar, game.approach ? [] : [["End the day", endDay]]);
 }
 
 // The line at the bottom: what you have left today, and who went last.
@@ -2684,7 +2810,8 @@ function renderEvening(container) {
     main.append(makeElement("p", `A tip from ${getPlayer(game.tip.fromId).name}, who trusts you.`, "muted"));
   }
 
-  for (const id of game.joinRequests) renderRequest(main, getPlayer(id));
+  for (const text of game.scandals) main.append(makeElement("p", text, "warning"));
+  for (const request of game.joinRequests) renderRequest(main, request);
 
   main.append(makeElement("h3", "Who talked to whom"));
   const pairs = getTalkPairs().filter(pair => pair.idA !== getHuman().id);   // you were there for yours
@@ -2699,9 +2826,10 @@ function renderEvening(container) {
 }
 
 // Someone asking to join your alliance, with your two answers.
-function renderRequest(container, player) {
+function renderRequest(container, request) {
   const human = getHuman();
-  const mine = getAlliance(human.id);
+  const player = getPlayer(request.playerId);
+  const mine = getAlliances(human.id).find(alliance => alliance.name === request.allianceName);
   const others = joinNames(mine.memberIds.filter(id => id !== human.id));
   const trust = getRelationship(player.id, human.id);
   const box = addBox(container, "choice-menu");
@@ -2898,7 +3026,10 @@ function describeTheirAbility(player) {
   const human = getHuman();
   const ability = human.memory.abilityClaims[player.id];
   if (!ability) return "";
-  const isUsed = game.talks.some(talk => talk.outcome.isUsed &&
+  if (human.gaveAbilityTo === player.id && human.ability === ability) {
+    return `Has the ${ABILITIES[ability].label} you gave them`;
+  }
+  const isUsed = game.talks.some(talk => talk.outcome.isUsed && talk.outcome.ability === ability &&
     talk.speakerId === player.id && talk.listenerId === human.id);
   return `Says they ${isUsed ? "used" : "have"} the ${ABILITIES[ability].label}`;
 }
@@ -2946,18 +3077,24 @@ function renderShield(container) {
   stage.append(makeElement("p", "The votes are in. Nobody has heard them yet.", "voice"));
   const box = addBox(stage, "play");
   box.append(makeElement("h2", "Play your Shield?"));
-  box.append(makeElement("p", "If you play it, you're safe tonight. Votes for you won't count.", "big"));
-  box.append(makeElement("p", "It only works once, even if nobody voted for you.", "muted"));
+  box.append(makeElement("p", "Play it on yourself, or on someone you want to keep. Votes for them won't count tonight.", "big"));
+  box.append(makeElement("p", "It only works once, even if nobody voted for them. Everyone sees who you save.", "muted"));
   const row = addBox(stage, "choices");
   row.append(
-    makeButton("Play it", () => closeVote(true)),
-    makeButton("Keep it", () => closeVote(false)));
+    makeButton("Save yourself", () => closeVote(human.id)),
+    makeButton("Keep it", () => closeVote(null)));
+  stage.append(makeElement("p", "Or save someone else:", "muted"));
+  const others = addBox(stage, "row centred");
+  for (const other of alivePlayers().filter(player => !player.isHuman)) {
+    others.append(makeButton(other.name, () => closeVote(other.id)));
+  }
 
   // What you know that might help you decide.
   const threats = getWarnings().filter(text => text.includes("wants you gone"));
   if (game.myVote !== null) threats.unshift(`You voted for ${getPlayer(game.myVote).name}.`);
-  threats.push(`${alivePlayers().filter(player => !player.isHuman &&
-    getRelationship(player.id, human.id) < 0).length} people here don't trust you.`);
+  const against = alivePlayers().filter(player => !player.isHuman &&
+    getRelationship(player.id, human.id) < 0).length;
+  threats.push(against === 1 ? "1 person here doesn't trust you." : `${against} people here don't trust you.`);
   stage.append(makeList(threats, "muted small"));
 }
 
@@ -3050,7 +3187,7 @@ function renderReading(container) {
 
   // Everyone whose Shield worked tonight.
   for (const id of night.savedIds.filter(isVoid)) {
-    stage.append(makeElement("p", getPlayer(id).isHuman ? "You played your Shield. Votes for you don't count tonight."
+    stage.append(makeElement("p", getPlayer(id).isHuman ? "A Shield is protecting you. Votes for you don't count tonight."
       : VOICE.shield.replaceAll("{name}", getPlayer(id).name), "gold"));
   }
 
@@ -3149,8 +3286,8 @@ function renderFlip(container) {
   }
   for (const id of night.savedIds) {
     words.append(makeElement("p", id === human.id
-      ? `You played your Shield. ${describeThrownOut(id)}`
-      : `${getPlayer(id).name} played a Shield. ${describeThrownOut(id)}`, "gold"));
+      ? `A Shield protected you. ${describeThrownOut(id)}`
+      : `A Shield protected ${getPlayer(id).name}. ${describeThrownOut(id)}`, "gold"));
   }
   // Call out everyone who had claimed the flipped card.
   for (const id of night.liarIds) {

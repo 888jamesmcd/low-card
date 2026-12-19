@@ -283,6 +283,9 @@ button small.risky { color: var(--rust); }
 }
 
 .player {
+  display: flex;
+  flex-direction: column;   /* keeps every portrait lined up at the top */
+  justify-content: flex-start;
   width: 100%;
   padding: 12px 8px 10px;
   border: 1px solid var(--line);
@@ -400,6 +403,31 @@ button small.risky { color: var(--rust); }
   align-items: flex-start;
 }
 
+/* Your ability, in a box that stands out. */
+.my-ability {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--gold);
+  border-radius: 4px;
+  background: rgba(201, 164, 106, 0.08);
+  text-align: left;
+}
+.my-ability p { margin: 4px 0; }
+.my-ability .heading-row span { color: var(--gold); }
+.my-ability .ability-name { color: var(--gold); font-family: var(--display); font-size: 26px; }
+.my-ability.used { border-color: var(--line); background: none; opacity: 0.55; }
+
+.badge {
+  align-self: center;
+  margin-top: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--gold);
+  border-radius: 3px;
+  color: var(--gold);
+  font-size: 12px;
+}
+.badge.used { border-color: var(--line); color: var(--muted); text-decoration: line-through; }
+
 .door-cards {
   display: flex;
   flex-wrap: wrap;
@@ -515,6 +543,11 @@ button small.risky { color: var(--rust); }
   color: var(--gold);
 }
 
+.small-button { padding: 4px 10px; font-size: 13px; }
+.my-alliance { margin-top: 10px; padding-left: 10px; border-left: 3px solid var(--yours); }
+.my-alliance p { margin: 4px 0; }
+.row.centred { justify-content: center; }
+
 /* ---------- The vote reading, and the dark ---------- */
 
 .stage {
@@ -592,26 +625,6 @@ button small.risky { color: var(--rust); }
   font-family: var(--handwriting);
   font-size: 18px;
   line-height: 1;
-}
-
-.stone {
-  width: 110px;
-  height: 92px;
-  margin: 24px auto 12px;
-  border-radius: 55% 45% 50% 50%;
-  background: radial-gradient(circle at 35% 30%, #fffaf0, #b9ae9b);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
-}
-
-.stone.small {
-  width: 34px;
-  height: 28px;
-  margin: 8px auto;
-}
-
-.stone.black {
-  background: radial-gradient(circle at 35% 30%, #55504c, #050404);
-  box-shadow: 0 0 0 1px #4a4440, 0 10px 30px rgba(0, 0, 0, 0.8);
 }
 
 /* ---------- The web of who's with whom ---------- */
