@@ -1,7 +1,7 @@
 // possessed.js - the rules that only apply in Possessed mode.
 //
 // The lowest cards start out possessed, and know each other. Every third night
-// they turn somebody else. The rest try to work out who they are and vote them
+// they can turn somebody else. The rest try to work out who they are and vote them
 // out. The numbers are in data.js, under POSSESSED and SUSPICION.
 
 // Is this a game of Possessed?
@@ -87,9 +87,21 @@ function getWinningSide() {
 // TURNING SOMEONE
 // ---------------------------------------------------------------
 
+// Is this game big enough for the possessed to turn people? There have to be
+// enough left after the vote on their first chance.
+function canTurnPeople() {
+  return isPossessedMode() && game.playerCount - POSSESSED.everyNights >= POSSESSED.minPeople;
+}
+
+// Would turning one more person make the possessed half the room or more?
+function wouldBeTooMany() {
+  return (getPossessed().length + 1) * 2 >= alivePlayers().length;
+}
+
 // How many nights until the possessed can turn someone: 0 is tonight. Returns
-// null if there won't be enough people left by then.
+// null if there won't be enough people left by then, or the game is too small.
 function nightsUntilPossession() {
+  if (!canTurnPeople()) return null;
   const hasVoted = game.nights.length >= game.day;
   for (let day = game.day; ; day++) {
     const left = alivePlayers().length - (day - game.day) - (hasVoted ? 0 : 1);
@@ -100,7 +112,7 @@ function nightsUntilPossession() {
 
 // After tonight's vote, can they turn someone?
 function isPossessionDue() {
-  return isPossessedMode() && !isGameOver() && nightsUntilPossession() === 0;
+  return isPossessedMode() && !isGameOver() && nightsUntilPossession() === 0 && !wouldBeTooMany();
 }
 
 // Returns everyone the possessed could turn.
@@ -167,7 +179,15 @@ function leavePossession() {
 function describePossessionNews() {
   const news = game.possession;
   const human = getHuman();
-  if (!human || !news || news.day !== game.day - 1) return null;   // no human in a simulation
+  if (!human) return null;   // in a simulation
+  if (!news || news.day !== game.day - 1) {
+    // It was the night for it, but there were too many of them already.
+    const wasDue = canTurnPeople() && game.day > 1 && (game.day - 1) % POSSESSED.everyNights === 0 &&
+      alivePlayers().length >= POSSESSED.minPeople;
+    if (!wasDue) return null;
+    return human.isPossessed ? "You couldn't turn anyone last night. There are too many of you already."
+      : "Nobody was turned last night. That means there are too many of them already.";
+  }
   const name = getPlayer(news.targetId).name;
   if (news.isBlocked) {
     return "Something tried to get into one of you last night. There's a line of salt on the floor, and it stopped there.";
@@ -299,6 +319,14 @@ function getMainSuspect(ai) {
   return options.length > 0 ? options[0] : null;
 }
 
+// Is this the person an AI would name, if you asked who it suspects? Then it
+// shouldn't stick up for them, even if they're friends.
+function isMainSuspect(ai, other) {
+  if (!isPossessedMode()) return false;
+  const suspect = getMainSuspect(ai);
+  return suspect !== null && suspect.player.id === other.id && suspect.points >= SUSPICION.suspectFrom;
+}
+
 // Describes a suspicion in a few words.
 function getSuspicionWord(points) {
   if (points >= SUSPICION.sureFrom) return "is sure you're possessed";
@@ -346,7 +374,8 @@ function agreesToHunt(ai, target) {
   if (arePartners(ai, target)) return getHeat(target) >= SUSPICION.giveUpOn;
   if (arePartners(ai, getHuman())) return true;
   const points = ai.isPossessed ? getHeat(target) : getSuspicion(ai, target);
-  if (areAllied(ai.id, target.id) || inSameAlliance(ai.id, target.id)) return points >= SUSPICION.sureFrom;
+  const isFriend = areAllied(ai.id, target.id) || inSameAlliance(ai.id, target.id);
+  if (isFriend && !isMainSuspect(ai, target)) return points >= SUSPICION.sureFrom;
   return trust / 2 + points >= CHAT.agreeFrom;
 }
 
@@ -603,7 +632,6 @@ function renderMySide(container) {
 // For the top of the page: when the next possession is.
 function describeNextPossession() {
   const nights = nightsUntilPossession();
-  if (nights === null) return "No more possessions";
   return nights === 0 ? "Possession tonight" : `Possession in ${nights} night${nights === 1 ? "" : "s"}`;
 }
 

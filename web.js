@@ -145,21 +145,20 @@ function makeSvg(tag, attributes, text) {
 function renderWeb(container) {
   const human = getHuman();
   const mine = human.alive ? getAlliances(human.id) : [];
-  const panel = addBox(container, "panel web");
-  panel.append(makeElement("h3", "Who's with whom"));
-  panel.append(drawWeb());
-
-  const key = addBox(panel, "web-key");
-  key.append(makeElement("span", "Your alliance", "mine"));
-  key.append(makeElement("span", "Known", "known"));
-  key.append(makeElement("span", "Over", "old"));
-  key.append(makeElement("span", "Your observations", "observed"));
-
+  const panel = addBox(container, "web");
   for (const alliance of mine) renderMyAlliance(panel, alliance);
   if (mine.length > 1) {
     panel.append(makeElement("p", `You're in ${mine.length} alliances, and none of them know. ` +
       `${describeFoundOutChance()}. They'd all ` +
       `throw you out (${formatScore(ALLIANCES.foundOut)} trust), and everyone would hear.`, "warning small"));
+  }
+  panel.append(drawWeb());
+  if (game.web.links.length > 0) {
+    const key = addBox(panel, "web-key");
+    key.append(makeElement("span", "Your alliance", "mine"));
+    key.append(makeElement("span", "Known", "known"));
+    key.append(makeElement("span", "Over", "old"));
+    key.append(makeElement("span", "Your observations", "observed"));
   }
   panel.append(makeList([...game.allianceNews, ...describeWeb()], "muted small"));
 }

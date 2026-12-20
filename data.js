@@ -15,6 +15,7 @@ const SETTINGS = {
 
   // On this day, everyone must show their card to one person.
   revealDay: 3,
+  pairsShown: 6,       // how many pairs the evening lists before "Show more"
 
   // How long each vote is shown for while they're read out, in milliseconds,
   // and how long the pause is before the one that decides it.
@@ -199,6 +200,7 @@ const EARLY_OFFERS = {
 //   Every ability works once per game.
 //   claimable:   true if people may say they have it, truthfully or not
 //   modes:       which kinds of game it's dealt in
+//   needsTurning: true if it's only dealt when the possessed can turn people
 const ABILITIES = {
   peek: { label: "Peek", modes: ["normal"], rarity: "common", timing: "night", needsTarget: true,
     description: "Once: see one player's card." },
@@ -233,10 +235,10 @@ const ABILITIES = {
     forGood: true,
     description: "Once: read one person's file. It lists two numbers, and one of them is really theirs." },
   salt: { label: "Salt", modes: ["possessed"], rarity: "common", timing: "night", needsTarget: true,
-    canPickSelf: true, claimable: true, forGood: true,
+    canPickSelf: true, claimable: true, forGood: true, needsTurning: true,
     description: "Once: keep yourself or someone else safe from the next possession." },
   exorcism: { label: "Exorcism", modes: ["possessed"], rarity: "rare", timing: "night", needsTarget: true,
-    forGood: true,
+    forGood: true, needsTurning: true,
     description: "Once: bring back someone who was turned. It does nothing to the two who started out possessed." },
   pinnedNote: { label: "Pinned note", modes: ["possessed"], rarity: "common", timing: "night", needsTarget: true,
     description: "Once: pin up a note that says someone is possessed. It doesn't have to be true, and nobody knows who wrote it." },
@@ -1345,8 +1347,9 @@ const NIGHT_EVENTS = [
 const POSSESSED = {
   startWith: 2,        // the lowest cards, this many of them, start out possessed
   youChance: 0.3,      // the chance that you're one of them
-  everyNights: 3,      // they can turn somebody on every third night
-  minPeople: 4,        // but only if at least this many are left after the vote
+  everyNights: 3,      // they can turn somebody on every third night. They can't if it would make them
+                       // half the room or more, or it could end the game on the spot
+  minPeople: 5,        // so it never happens with fewer than this many left after the vote
   partnerTrust: 4,     // how much the possessed trust each other, at least
   fibChance: 0.2,      // the chance that a good AI lies about its number, out of fear
   turnLuck: 4,         // how much of their choice of who to turn is down to chance
@@ -1602,10 +1605,15 @@ const MODES = {
       "The two lowest cards are possessed. Their numbers are red, and they know each other.",
       "Nobody can prove their number. If two people say the same one, somebody is lying.",
       "Every night, everyone votes, and one person is taken. Then you all see their number, and its colour.",
-      "Every third night, the possessed turn one more person. It might be you, and then you're on their side.",
+      "{turning}",
       "Get rid of all of them and everyone else wins. If one of them reaches the last two, or they outnumber the rest, they win."
     ]
   }
+};
+// The step about turning people depends on how many are playing.
+const TURNING_STEPS = {
+  big: "Every third night, the possessed turn one more person, unless that would make them half the room. It might be you, and then you're on their side.",
+  small: "With 8 or more players, the possessed can also turn people to their side. Not in this game."
 };
 const POSSESSED_INTRO = "You wake on a cold floor, with a playing card in your hand. Somebody is crying. " +
   "Two people are only pretending to.";

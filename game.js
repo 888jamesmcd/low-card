@@ -118,6 +118,7 @@ function newSetupState(playerCount, mode = "normal") {
     scandals: [],             // anyone found out today, for the evening screen
     // Who you think is with whom (see web.js). settledOn is the day each person
     // told you who they're with, and news is what has just changed.
+    askedToAlly: [],          // who you've asked to team up with you. You only get one go each
     web: { links: [], settledOn: {}, news: [] },
     pacts: [],                // agreements to vote together: { day, fromId, toId, targetId }
     event: null,              // what's happening to you in the night (see startNightEvent)
@@ -136,6 +137,7 @@ function newSetupState(playerCount, mode = "normal") {
     approachedBy: [],         // who has done that today
     partnersToday: [],        // who you've started conversations with today
     openMenu: null,           // which list of choices is open in a conversation
+    notesTab: "people",       // which of your notes are open: "people", "web" or "warnings"
     tellAboutId: null,        // who you're about to share information about
     revealToId: null,         // who you picked in the day 3 reveal, while you decide what to show
     morningNote: null,        // news you wake up to, such as a swapped card
@@ -223,7 +225,8 @@ function dealPlayers(withHuman) {
 
 // Returns every ability that's dealt in this kind of game.
 function getAbilityKeys() {
-  return Object.keys(ABILITIES).filter(key => ABILITIES[key].modes.includes(game.mode));
+  return Object.keys(ABILITIES).filter(key => ABILITIES[key].modes.includes(game.mode) &&
+    (!ABILITIES[key].needsTurning || canTurnPeople()));
 }
 
 // Picks everyone's abilities: maybe a rare one, one or two uncommon ones, and
@@ -231,7 +234,8 @@ function getAbilityKeys() {
 function dealAbilities() {
   const ofRarity = rarity => getAbilityKeys().filter(key => ABILITIES[key].rarity === rarity);
   const dealt = [];
-  if (Math.random() < RARITY.rareChance) dealt.push(pickRandom(ofRarity("rare")));
+  const rares = ofRarity("rare");   // small games of Possessed don't have any
+  if (rares.length > 0 && Math.random() < RARITY.rareChance) dealt.push(pickRandom(rares));
   const uncommonCount = randomInt(RARITY.uncommonMin, RARITY.uncommonMax);
   dealt.push(...shuffle(ofRarity("uncommon")).slice(0, uncommonCount));
   while (dealt.length < game.playerCount) dealt.push(pickRandom(ofRarity("common")));
@@ -2567,7 +2571,7 @@ function render() {
   if (box) box.focus({ preventScroll: true });
 }
 
-// The top of the page: the title, the day, and which part of it we're in.
+// The top of the page: the title, the day or night, and how many are left.
 function renderHeader() {
   const header = document.getElementById("header");
   header.replaceChildren(makeElement("h1", "Low Card"));
@@ -2575,8 +2579,6 @@ function renderHeader() {
   if (game.screen === "setup" || game.screen === "reaction") return;
 
   const isDay = ["reveal", "day", "evening"].includes(game.screen);
-  const isDark = ["dark", "possess"].includes(game.screen);
-  const isFlip = isDark || ["flip", "door"].includes(game.screen);
   // While the votes are being read, nobody has officially gone yet.
   const isBeforeReading = game.screen === "plays" && game.plays.next === "reading";
   const isReading = game.screen === "reading" && !(game.reading.isOver && game.reading.isFinal);
@@ -2588,16 +2590,9 @@ function renderHeader() {
     `${isDay ? "Day" : "Night"} ${day} · ${remaining} remain`, "when"));
   if (!isPossessedMode()) {
     header.append(makeElement("span", `Door opens at ${getDoorTarget()}`, "door-number"));
-  } else if (isDay) {
+  } else if (isDay && nightsUntilPossession() !== null) {
     header.append(makeElement("span", describeNextPossession(), "door-number blood"));
   }
-
-  const phases = makeElement("div", "", "phases");
-  phases.append(
-    makeElement("span", "Day", isDay ? "current" : ""),
-    makeElement("span", "Vote", !isDay && !isFlip ? "current" : ""),
-    makeElement("span", { door: isPossessedMode() ? "The end" : "Door", dark: "Dark", possess: "Dark" }[game.screen] || "Flip", isFlip ? "current" : ""));
-  header.append(phases);
 }
 
 // --- Portraits ---
@@ -2625,8 +2620,7 @@ function makePortraits(onClick) {
     portrait.append(
       makeElement("span", "", "silhouette"),
       makeElement("span", player.name, "name"),
-      makeElement("span", status.text, `status ${status.className}`),
-      makeTrustBar(player));
+      makeElement("span", status.text, `status ${status.className}`));
     // Your own ability goes under your name, crossed out once it's used.
     if (player.isHuman && player.alive) {
       portrait.append(makeElement("span", ABILITIES[player.ability].label,
@@ -2658,7 +2652,7 @@ function getStatus(player, isOpen) {
   if (findPromiseToday(human.id, player.id) || findPromiseToday(player.id, human.id)) {
     return { text: "promised" + score, className: "" };
   }
-  return { text: getTrustWord(trust) + score, className: trust <= TALKS.distrustFrom ? "bad" : "" };
+  return { text: getTrustWord(trust) + score, className: trust < 0 ? "bad" : trust > 0 ? "good" : "" };
 }
 
 // Describes a trust score in a word.
@@ -2668,18 +2662,6 @@ function getTrustWord(trust) {
   if (trust === 0) return "stranger";
   if (trust < RELATIONSHIP.allyLevel) return "warm";
   return "trusting";
-}
-
-// The bar under a portrait: empty at -5, full at +5.
-function makeTrustBar(player) {
-  const bar = makeElement("span", "", "trust");
-  if (player.isHuman || !player.alive) return bar;
-  const trust = getRelationship(player.id, getHuman().id);
-  const share = (trust - RELATIONSHIP.min) / (RELATIONSHIP.max - RELATIONSHIP.min);
-  const fill = makeElement("span", "", trust < 0 ? "low" : "");
-  fill.style.width = `${share * 100}%`;
-  bar.append(fill);
-  return bar;
 }
 
 // --- The layout most screens share ---
@@ -2695,16 +2677,40 @@ function makeLayout(container, onClick) {
   return { left: left, main: main, sidebar: sidebar };
 }
 
-// Fills the sidebar: your card, any warnings, what you know, and the buttons.
+// Fills the sidebar: your card, the buttons, and your notes.
 // buttons is a list of [label, what it does].  The first one is the gold one.
 function renderSidebar(sidebar, buttons) {
-  renderMyHand(addBox(sidebar, "panel"));
-  renderWarnings(sidebar);
-  renderWeb(sidebar);
+  renderMyHand(addBox(sidebar, "panel"), true);
   buttons.forEach(([label, action], index) => {
     sidebar.append(makeButton(label, action, index === 0 ? "main-button" : "second-button"));
   });
-  renderKnowledge(addBox(sidebar, "panel"));
+  renderNotes(addBox(sidebar, "panel"));
+}
+
+// Picks which of your notes to read.
+function chooseNotesTab(tab) {
+  game.notesTab = tab;
+  render();
+}
+
+// Your notes, in three tabs: people, who's with whom, and warnings.
+function renderNotes(panel) {
+  const warnings = getWarnings();
+  const labels = { people: "People", web: "Alliances",
+    warnings: warnings.length > 0 ? `Warnings (${warnings.length})` : "Warnings" };
+  const tabs = addBox(panel, "sub-tabs");
+  for (const tab of Object.keys(labels)) {
+    const button = makeButton(labels[tab], () => chooseNotesTab(tab), tab === game.notesTab ? "selected" : "");
+    if (tab === "warnings" && warnings.length > 0) button.classList.add("warning");
+    button.setAttribute("aria-pressed", tab === game.notesTab);
+    tabs.append(button);
+  }
+  if (game.notesTab === "people") renderKnowledge(panel);
+  if (game.notesTab === "web") renderWeb(panel);
+  if (game.notesTab === "warnings") {
+    panel.append(makeList(warnings.length > 0 ? warnings : ["Nothing to worry about. That you know of."],
+      warnings.length > 0 ? "warnings" : "muted"));
+  }
 }
 
 // Draws your ability in a box of its own: what it does, when you can play it,
@@ -2714,12 +2720,11 @@ function renderMyAbility(container) {
   const ability = ABILITIES[human.ability];
   const box = addBox(container, `my-ability${human.abilityUsed ? " used" : ""}`);
   const heading = addBox(box, "heading-row");
-  heading.append(makeElement("h3", "Your ability"));
+  heading.append(makeElement("p", ability.label, "ability-name"));
   const status = human.gaveAbilityTo !== null ? `Given to ${getPlayer(human.gaveAbilityTo).name}`
     : human.abilityUsed ? "Used" : ability.timing === "passive" ? "Always on" : "Ready to play";
   heading.append(makeElement("span", status, "small"));
-  box.append(makeElement("p", ability.label, "ability-name"));
-  box.append(makeElement("p", ability.description));
+  box.append(makeElement("p", ability.description, "small"));
   if (human.abilityUsed) return;
 
   if (ability.lowCardTip && getCardThird(human.knownCard) === "low") {
@@ -2743,13 +2748,13 @@ function describeWhatINeed() {
     (isHighest ? `the ${needed}.` : `${article} ${needed} or higher.`);
 }
 
-// Shows your card, with your ability beside it.
-function renderMyHand(container) {
+// Shows your card and your ability. isBrief leaves out what you were told at the
+// start, for the sidebar.
+function renderMyHand(container, isBrief = false) {
   const human = getHuman();
   const hand = addBox(container, "hand");
   hand.append(makeCard(human.knownCard, human.isPossessed ? "red" : ""));
   const words = addBox(hand, "");
-  words.append(makeElement("h3", "Your card"));
   if (isPossessedMode()) {
     renderMySide(words);
     renderMyAbility(container);
@@ -2760,7 +2765,7 @@ function renderMyHand(container) {
     middle: "In the middle. You'll need the right partner.",
     high: "High. People will want you at the door."
   };
-  words.append(makeElement("p", comments[getCardThird(human.knownCard)]));
+  if (!isBrief) words.append(makeElement("p", comments[getCardThird(human.knownCard)]));
   words.append(makeElement("h3", "To win"));
   words.append(makeElement("p", describeWhatINeed()));
   renderMyAbility(container);
@@ -2882,7 +2887,8 @@ function renderDay(container) {
     main.append(makeElement("p", "Click someone to talk to them.", "quote"));
   }
 
-  renderVisits(addBox(left, "panel"));
+  // Once you're talking to someone, the rest can wait.
+  if (game.talkingToId === null && !game.approach) renderVisits(left);
   renderStatusLine(left);
   renderSidebar(sidebar, game.approach ? [] : [["End the day", endDay]]);
 }
@@ -2916,16 +2922,16 @@ function describeWhatTheyClaim(ai) {
   return claims.length > 0 ? `Claims the ${claims[claims.length - 1].card}` : "No claim yet";
 }
 
-// Lists everyone who came to talk to you today.
-function renderVisits(container) {
+// Lists everyone who came to talk to you today, in a panel, if anyone did.
+function renderVisits(left) {
   const human = getHuman();
   const visits = getTalksToday().filter(talk =>
     talk.listenerId === human.id && talk.starterId !== human.id);
 
-  container.append(makeElement("h3", "Who came to you today"));
-  container.append(makeList(visits.length === 0
-    ? ["Nobody yet."]
-    : visits.map(talk => formatSpeech({ fromId: talk.speakerId, line: talk.line }))));
+  if (visits.length === 0) return;
+  const panel = addBox(left, "panel");
+  panel.append(makeElement("h3", "Who came to you today"));
+  panel.append(makeList(visits.map(talk => formatSpeech({ fromId: talk.speakerId, line: talk.line }))));
 }
 
 // Evening screen: the day is over, so you see any tip and who talked to whom.
@@ -2946,11 +2952,17 @@ function renderEvening(container) {
 
   main.append(makeElement("h3", "Who talked to whom"));
   const pairs = getTalkPairs().filter(pair => pair.idA !== getHuman().id);   // you were there for yours
-  main.append(makeList(pairs.map(pair =>
-    `${getPlayer(pair.idA).name} and ${getPlayer(pair.idB).name}` +
-    (pair.count > 1 ? ` (${pair.count} times)` : "")), "pairs"));
+  const lines = pairs.map(pair => `${getPlayer(pair.idA).name} and ${getPlayer(pair.idB).name}` +
+    (pair.count > 1 ? ` (${pair.count} times)` : ""));
+  main.append(makeList(lines.slice(0, SETTINGS.pairsShown), "pairs"));
+  if (lines.length > SETTINGS.pairsShown) {
+    const more = makeElement("details");
+    more.append(makeElement("summary", `Show ${lines.length - SETTINGS.pairsShown} more`, "muted small"));
+    more.append(makeList(lines.slice(SETTINGS.pairsShown), "pairs"));
+    main.append(more);
+  }
 
-  renderVisits(addBox(left, "panel"));
+  renderVisits(left);
   const human = getHuman();
   renderSidebar(sidebar, [[canUseNightAbility(human)
     ? `Use your ${ABILITIES[human.ability].label}, or vote` : "Go to the vote", goToVote]]);
@@ -3086,20 +3098,9 @@ function getWarnings() {
   return warnings;
 }
 
-// Shows your warnings in their own panel, if there are any.
-function renderWarnings(container) {
-  const warnings = getWarnings();
-  if (warnings.length === 0) return;
-  const panel = addBox(container, "panel warning-panel");
-  panel.append(makeElement("h3", "Warnings"));
-  panel.append(makeList(warnings));
-}
-
 // The "what you know" panel: cards seen, claims heard, and promises.
 function renderKnowledge(container) {
   const human = getHuman();
-  container.append(makeElement("h3", "What you know"));
-
   for (const player of alivePlayers()) {
     if (player.isHuman) continue;
     const box = addBox(container, "known");
@@ -3112,13 +3113,11 @@ function renderKnowledge(container) {
       ? makeElement("span", `${seenCard} · seen`, "gold")
       : makeElement("span", describeClaims(player) || "nothing yet", "muted"));
 
-    // The second line: how they reacted, and what they think you have.
-    box.append(makeElement("div",
-      `${REACTIONS[player.reaction].label}${describeWhatTheyThink(player)}`, "muted small"));
-
-    // The third line: their ability, if they've told you about one.
+    // The second line: how they reacted, what they think you have, and their
+    // ability if they've told you about one.
     const ability = describeTheirAbility(player);
-    if (ability) box.append(makeElement("div", ability, "muted small"));
+    box.append(makeElement("div", `${REACTIONS[player.reaction].label}${describeWhatTheyThink(player)}` +
+      (ability ? ` · ${ability}` : ""), "muted small"));
 
     // And in Possessed mode, anything you've found out about them.
     const findings = isPossessedMode() ? describeFindings(player) : null;

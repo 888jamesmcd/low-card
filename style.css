@@ -114,28 +114,6 @@ li { margin: 4px 0; }
   font-family: var(--typewriter);
 }
 
-/* Shows which part of the day it is. These aren't buttons. */
-.phases {
-  display: flex;
-  gap: 10px;
-  margin-left: auto;
-}
-
-.phases span {
-  padding: 4px 12px 2px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  color: var(--muted);
-  font-family: var(--typewriter);
-  font-size: 13px;
-  text-transform: uppercase;
-}
-
-.phases .current {
-  border-color: var(--gold);
-  color: var(--gold);
-}
-
 /* ---------- Layout ---------- */
 
 .panel {
@@ -183,6 +161,9 @@ li { margin: 4px 0; }
   justify-content: space-between;
   gap: 16px;
 }
+
+/* A line of text with no buttons under it. */
+.row:empty { display: none; }
 
 .pair > :last-child { text-align: right; }
 
@@ -317,13 +298,14 @@ button small.risky { color: var(--rust); }
 .player.selected .status,
 .player .status.gold { color: var(--gold); }
 .player .status.bad { color: var(--rust); }
+.player .status.good { color: var(--text); }
 
 /* A head and shoulders, drawn with two rounded shapes. */
 .silhouette {
   position: relative;
   display: block;
-  width: 70px;
-  height: 84px;
+  width: 58px;
+  height: 66px;
   margin: 0 auto;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -340,39 +322,21 @@ button small.risky { color: var(--rust); }
 }
 
 .silhouette::before {
-  top: 24px;
-  width: 28px;
-  height: 28px;
+  top: 15px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
 }
 
 .silhouette::after {
   bottom: 0;
-  width: 50px;
-  height: 28px;
+  width: 44px;
+  height: 23px;
   border-radius: 25px 25px 0 0;
 }
 
 .player.you .silhouette::before,
 .player.you .silhouette::after { background: #6b5f54; }
-
-/* The trust bar. Its width is set in game.js. */
-.trust {
-  display: block;
-  height: 4px;
-  margin-top: 4px;
-  border-radius: 2px;
-  background: #2a241e;
-}
-
-.trust span {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--gold);
-}
-
-.trust .low { background: var(--rust); }
 
 /* ---------- Cards ---------- */
 
@@ -465,14 +429,9 @@ button small.risky { color: var(--rust); }
   color: var(--muted);
 }
 
-.warning-panel {
-  border-color: #5c2c22;
-  background: var(--rust-panel);
-  color: #e6b09c;
-}
-
-.warning-panel h3,
-.warning { color: var(--rust); }
+.warning,
+.warnings { color: var(--rust); }
+.warnings li { margin: 10px 0; padding-left: 12px; border-left: 2px solid var(--rust); }
 
 .big {
   color: var(--bright);
@@ -480,12 +439,56 @@ button small.risky { color: var(--rust); }
   font-size: 24px;
 }
 
-.known { margin: 10px 0; }
+.known { padding: 8px 0; border-top: 1px solid var(--line); }
+.sub-tabs + .known { border-top: none; }
+
+/* ---------- Tabs ---------- */
+
+/* What you can do in a conversation. */
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+  margin: 14px 0 0;
+}
+.tabs button { padding: 11px 8px; text-align: center; }
+
+/* Smaller tabs, for your notes and for what you tell people. */
+.sub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.sub-tabs button {
+  padding: 8px 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+.sub-tabs button.warning { color: var(--rust); }
+.sub-tabs button:hover { color: var(--bright); }
+.sub-tabs button.selected { border-bottom-color: var(--gold); color: var(--gold); }
+
+/* The way out, and how much longer they'll listen. */
+.chat-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 20px;
+}
+
+summary { cursor: pointer; }
 
 /* ---------- Conversations ---------- */
 
 .chat-log {
-  max-height: 380px;
+  max-height: 320px;
   margin: 14px 0;
   padding-right: 8px;
   overflow-y: auto;
@@ -667,12 +670,12 @@ button small.risky { color: var(--rust); }
   vertical-align: middle;
 }
 
-.web-key .known { margin: 0; }
+.web-key .known { padding: 0; border: none; }
 .web-key .mine::before { border-color: var(--yours); }
 .web-key .old::before { border-top: 1px solid var(--muted); }
 .web-key .observed::before { border-top: 2px dotted var(--muted); }
 
-.in-my-alliance { border-top: 4px solid var(--yours); }
+.in-my-alliance { box-shadow: inset 0 4px 0 var(--yours); }
 
 .void {
   opacity: 0.45;
@@ -736,6 +739,7 @@ body.is-dark::after {
 
 .sound-button {
   order: 5;
+  margin-left: auto;
   padding: 4px 10px;
   background: transparent;
   color: var(--muted);
@@ -824,14 +828,13 @@ th, td {
   h1 { font-size: 34px; }
   .columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .panel { padding: 16px; }
-  .phases { margin-left: 0; }
   .start { order: -1; }   /* so you don't have to scroll to start a game */
   .portraits { grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .player { padding: 8px 4px; font-size: 13px; }
   .player .status { font-size: 11px; }
-  .silhouette { width: 50px; height: 56px; }
-  .silhouette::before { top: 12px; width: 20px; height: 20px; }
-  .silhouette::after { width: 36px; height: 20px; }
+  .silhouette { width: 46px; height: 48px; }
+  .silhouette::before { top: 9px; width: 18px; height: 18px; }
+  .silhouette::after { width: 34px; height: 17px; }
 }
 
 /* For people who have asked their device for less movement. */

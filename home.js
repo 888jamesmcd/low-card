@@ -23,7 +23,8 @@ function renderHome(container) {
   const how = addBox(columns, "panel");
   how.append(makeElement("h2", "How it works"));
   const steps = makeElement("ol", "", "steps");
-  for (const step of mode.steps) steps.append(makeElement("li", step));
+  for (const step of mode.steps) steps.append(makeElement("li",
+    step.replace("{turning}", canTurnPeople() ? TURNING_STEPS.big : TURNING_STEPS.small)));
   how.append(steps);
   renderStart(addBox(columns, "panel start"));
 
