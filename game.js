@@ -4,7 +4,7 @@
 // render() only READS `game` and redraws the screen. It never changes it.
 
 // Everything about the current game lives in this one object.
-let game = newSetupState(SETTINGS.defaultPlayers, "normal");
+let game = newSetupState(SETTINGS.defaultPlayers, "possessed");
 
 // Whether the debug panel is showing. Kept outside `game` so that it
 // stays on when you start a new game.
@@ -99,13 +99,15 @@ function alivePlayers() {
 // ---------------------------------------------------------------
 
 // Builds the state for the home screen, before any cards are dealt.
-function newSetupState(playerCount, mode = "normal") {
+function newSetupState(playerCount, mode = "possessed") {
   return {
     screen: "setup",          // which screen is showing
     mode: mode,               // a key from MODES in data.js
     playerCount: playerCount,
     humanName: "",            // what the others call you
     recentLines: [],          // lines used lately, so they don't repeat too soon
+    hostLine: null,           // what the host is saying: { screen, text } (see hostSays)
+    hostMemory: [],           // the host's lines used lately, newest last
     day: 0,
     players: [],              // filled in by dealPlayers()
     relationships: {},        // relationships[a][b] = how a feels about b
@@ -247,6 +249,7 @@ function startGame() {
   startSound();
   dealPlayers(true);
   game.screen = "reaction";
+  game.hostLine = { screen: "reaction", text: hostSays("deal") };
   render();
 }
 
@@ -273,6 +276,7 @@ function pickAiReaction(ai) {
 function chooseReaction(reactionKey) {
   getHuman().reaction = reactionKey;
   revealReactions();
+  game.hostLine = { screen: "reaction", text: hostSays("reaction") };
   render();
 }
 
@@ -313,9 +317,10 @@ function reactionClashes(player, card) {
 
 // Goes back to the home screen, keeping the same kind of game and player count.
 function playAgain() {
-  const name = game.humanName;
+  const { humanName, hostMemory } = game;
   game = newSetupState(game.playerCount, game.mode);
-  game.humanName = name;
+  game.humanName = humanName;
+  game.hostMemory = hostMemory;   // so the next game doesn't open with the same line
   render();
 }
 
@@ -664,6 +669,7 @@ function checkCards() {
 function startDay() {
   beginDay();
   game.screen = isRevealDay() ? "reveal" : "day";
+  game.hostLine = { screen: game.screen, text: hostSays(isRevealDay() ? "revealDay" : "dayStart") };
   render();
 }
 
@@ -723,6 +729,7 @@ function getReveals() {
 // Leaves the reveal screen and starts the day's talks.
 function leaveReveal() {
   game.screen = "day";
+  game.hostLine = { screen: "day", text: hostSays("dayStart") };
   render();
 }
 
@@ -1293,6 +1300,7 @@ function endDay() {
   }
   finishDay();
   game.screen = "evening";
+  game.hostLine = { screen: "evening", text: hostSays("callVote") };
   render();
 }
 
@@ -1397,6 +1405,22 @@ function pickFreshLine(lines) {
   game.recentLines.push(line);
   if (game.recentLines.length > LINE_MEMORY) game.recentLines.shift();
   return line;
+}
+
+// Picks what the host says at a moment, which is a key from HOST_LINES in data.js.
+// fills is what goes in the gaps, like { name: "Ruth", card: 4 }. If you leave it
+// out, they're your name and your card.
+function hostSays(moment, fills = {}) {
+  const lines = HOST_LINES[moment];
+  const unheard = lines.filter(line => !game.hostMemory.includes(line));
+  // If you've heard them all lately, use the one from longest ago.
+  const line = unheard.length > 0 ? pickRandom(unheard) : game.hostMemory.find(old => lines.includes(old));
+  // Move this line to the end of the list, and forget the oldest if it's too long.
+  game.hostMemory = [...game.hostMemory.filter(old => old !== line), line].slice(-LINE_MEMORY);
+
+  const human = getHuman();
+  const yours = { name: game.humanName || DEFAULT_NAME, card: human.knownCard };
+  return fillGaps(line, { ...yours, ...fills }, human);
 }
 
 // Decides whether someone's tell shows this time.
@@ -2187,7 +2211,12 @@ function continueAfterTie() {
 
 // Leaves the reading and flips the taken player's card.
 function finishReading() {
+  const taken = getPlayer(game.lastNight.takenId);
+  let text;
+  if (taken.isHuman) text = hostSays("youTaken", { card: taken.card });
+  else text = hostSays(taken.isPossessed ? "flipRed" : "flipClean", { name: taken.name, card: taken.card });
   game.screen = "flip";
+  game.hostLine = { screen: "flip", text: text };
   playSound("paper");
   render();
 }
@@ -2269,9 +2298,21 @@ function skipToTheEnd() {
 
 // Shows how it ended: the door, or who won in Possessed mode.
 function showEnd() {
+  const card = { card: getHuman().card };
+  let text = hostSays(didYouWin() ? "win" : "lose", card);
+  if (alivePlayers().length <= SETTINGS.finalists) text = `${hostSays("door", card)} ${text}`;
   game.screen = "door";
+  game.hostLine = { screen: "door", text: text };
   playSound("door");
   render();
+}
+
+// Did you win? In Possessed mode your side can win without you. In Normal mode you
+// have to be at the door, and it has to open.
+function didYouWin() {
+  const human = getHuman();
+  if (isPossessedMode()) return human.isPossessed === (getWinningSide() === "possessed");
+  return human.alive && getDoorResult().opened;
 }
 
 // Moves on after a flip: to the end if it's over, otherwise the next day.
@@ -2472,6 +2513,10 @@ function simulateMany(playerCount) {
 // The screen that was drawn last, so we only fade in when it changes.
 let lastScreenDrawn = null;
 
+// How far the host has got with typing out a line. This is only about drawing, so
+// like lastScreenDrawn it's kept outside `game`.
+let hostTyping = { line: null, letters: 0, timer: null };
+
 // --- Building blocks ---
 
 // Creates a page element with some text and an optional CSS class.
@@ -2520,6 +2565,53 @@ function formatSpeech(speech) {
   return isSpoken ? `${getPlayer(speech.fromId).name}: ${speech.line}` : speech.line;
 }
 
+// --- The host's voice ---
+
+// Adds the host's line to the top of the screen, if they're speaking on this one.
+function renderHostLine(container) {
+  clearInterval(hostTyping.timer);
+  const line = game.hostLine;
+  if (line === null || line.screen !== game.screen) return;
+
+  // A new line starts from the first letter. If it's the same line as before (you
+  // clicked something while it was typing), it carries on from where it was.
+  if (hostTyping.line !== line) hostTyping = { line: line, letters: 0, timer: null };
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) hostTyping.letters = line.text.length;
+
+  // The letters still to come are there but invisible, so the page doesn't jump.
+  const element = makeElement("p", "", "host-line");
+  const rest = makeElement("span");
+  rest.style.visibility = "hidden";
+  element.append(makeElement("span"), rest);
+  container.append(element);
+  showHostLetters();
+  if (hostTyping.letters < line.text.length) hostTyping.timer = setInterval(typeNextLetter, HOST_LETTER_TIME);
+}
+
+// Splits the line into the part you can see and the part still to come.
+function showHostLetters() {
+  const element = document.querySelector(".host-line");
+  if (!element) return;
+  const text = hostTyping.line.text;
+  element.firstChild.textContent = text.slice(0, hostTyping.letters);
+  element.lastChild.textContent = text.slice(hostTyping.letters);
+}
+
+// Shows one more letter, and stops after the last one.
+function typeNextLetter() {
+  hostTyping.letters++;
+  showHostLetters();
+  if (hostTyping.letters >= hostTyping.line.text.length) clearInterval(hostTyping.timer);
+}
+
+// Shows the rest of the line at once. Runs when you click anywhere.
+function skipHostTyping() {
+  if (hostTyping.line === null) return;
+  clearInterval(hostTyping.timer);
+  hostTyping.letters = hostTyping.line.text.length;
+  showHostLetters();
+}
+
 // --- The main render function ---
 
 // Shows the current screen, hides the rest, and draws its contents.
@@ -2543,6 +2635,7 @@ function render() {
   renderHeader();
 
   const container = document.getElementById("screen-" + game.screen);
+  renderHostLine(container);   // always first, so it's in the same spot on every screen
   if (game.screen === "setup") renderHome(container);
   if (game.screen === "reaction") renderReaction(container);
   if (game.screen === "reveal") renderReveal(container);
@@ -3675,6 +3768,10 @@ document.addEventListener("keydown", event => {
   if (event.target.tagName === "INPUT") return;   // you're typing your name
   if (event.key.toLowerCase() === "d" && !isShortcut) toggleDebug();
 });
+
+// Click anywhere to skip the host's typing. The "true" makes this run before the
+// button you clicked does, so it can't skip the next line as well.
+document.addEventListener("click", skipHostTyping, true);
 
 // Draw the first screen when the page loads.
 render();

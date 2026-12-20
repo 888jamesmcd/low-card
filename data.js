@@ -1302,6 +1302,95 @@ const VOICE = {
   none: "\"No votes left to count. Then I choose. {name}.\""
 };
 
+// *** PLACEHOLDERS: every line in here is for me to rewrite. ***
+// What the host says at each step of the game. You never see them, you only hear
+// them. (What they say while reading the votes is in VOICE, above.)
+//   {name} is whoever was just taken in flipClean and flipRed. Everywhere else it's
+//          your name, or "stranger" if you didn't give one.
+//   {card} is that same person's card.
+// Each moment can have as many lines as you like, but it needs at least one.
+const HOST_LINES = {
+  // The cards are handed out.
+  deal: [
+    "One card each. Don't show me. I know what they are.",
+    "That one is yours now. It was somebody else's this morning.",
+    "Look at your card, {name}. Take your time.",
+    "Hold it close. They're already trying to read your face."
+  ],
+  // Everyone has just reacted to their card.
+  reaction: [
+    "I saw all of that. Some of it was even true.",
+    "Such expressive faces. I've made a note of each one.",
+    "One of you is a very poor liar. I won't say which.",
+    "Good. You've all met. Now we can begin."
+  ],
+  // A new day.
+  dayStart: [
+    "Good morning. I counted you while you slept.",
+    "The lights are on. That means it's day.",
+    "Talk to each other. I like to listen.",
+    "You're still here, {name}. I had wondered."
+  ],
+  // The day 3 reveal. Only in Normal mode.
+  revealDay: [
+    "Today you each show somebody your card. Choose someone you'll regret.",
+    "One card. One pair of eyes. I won't help you choose.",
+    "Show someone your card. Secrets go bad if you keep them."
+  ],
+  // The evening, before the vote.
+  callVote: [
+    "That's enough talking. Bring me a name.",
+    "One chair will be empty tomorrow. You may decide whose.",
+    "The light is going. It's time to choose.",
+    "You've all been so friendly today. Let's put a stop to that."
+  ],
+  // Someone was taken, and their card isn't red. Used in both modes.
+  flipClean: [
+    "The {card}. Only a person. What a pity.",
+    "Look at that. {name} was just frightened.",
+    "The {card}. You did this. I only counted.",
+    "Nothing hiding in {name} at all. I could have told you that."
+  ],
+  // Someone was taken, and their card is red. Only in Possessed mode.
+  flipRed: [
+    "Red. {name} had been gone for some time.",
+    "The {card}, and it's red. Don't touch it.",
+    "There it is. Something has been wearing {name}.",
+    "Well done. Now wash your hands."
+  ],
+  // You were taken.
+  youTaken: [
+    "The {card}. I'll find somebody else to hold it.",
+    "Don't struggle, {name}. They've already looked away.",
+    "It had to be somebody, {name}. Tonight it was you.",
+    "Leave the card. You won't need it where you're going."
+  ],
+  // Only two people are left. A line from win or lose always follows this one.
+  door: [
+    "Two left. I only ever set out two chairs.",
+    "Everyone else is very quiet now.",
+    "Here is the door. It has been listening too.",
+    "Two cards. One door. Let's see."
+  ],
+  // You won. You might have been taken already, if your side won without you.
+  win: [
+    "You win. I'm almost sure that isn't allowed.",
+    "Well played, {name}. I'll keep your chair warm.",
+    "You've won, {name}. Try not to think about the others.",
+    "That's one for you. I've had so many more."
+  ],
+  // You lost.
+  lose: [
+    "You lose. It's nothing personal. It's nothing at all.",
+    "Thank you for playing, {name}. I'll shuffle.",
+    "The house keeps its cards. It keeps you, too.",
+    "Don't cry. There is always another deal."
+  ]
+};
+
+// How long the host takes over each letter, in thousandths of a second.
+const HOST_LETTER_TIME = 35;
+
 // What happens to you in the night after a vote. Each one is a choice.
 //   chance:  how likely being brave is to go well
 //   effects: learnCard, extraTalk, loseTalk, friend, enemy or nothing
@@ -1588,16 +1677,6 @@ const POSSESSED_EVENTS = [
 // The home screen. Each kind of game has a name, a line about it, the story it
 // starts with and how it works, step by step.
 const MODES = {
-  normal: {
-    label: "Normal",
-    tagline: "Everyone wants a strong partner. The last two try the door.",
-    steps: [
-      "Everyone is dealt one secret card. Higher is better.",
-      "By day, talk to people. Make friends and deals, or lie about your card.",
-      "Every night, everyone votes, and one person is taken.",
-      "The last two add up their cards. If it's enough, the door opens and they both win."
-    ]
-  },
   possessed: {
     label: "Possessed",
     tagline: "Two of you aren't people any more. Find them before they're all that's left.",
@@ -1607,6 +1686,16 @@ const MODES = {
       "Every night, everyone votes, and one person is taken. Then you all see their number, and its colour.",
       "{turning}",
       "Get rid of all of them and everyone else wins. If one of them reaches the last two, or they outnumber the rest, they win."
+    ]
+  },
+  normal: {
+    label: "Normal",
+    tagline: "Everyone wants a strong partner. The last two try the door.",
+    steps: [
+      "Everyone is dealt one secret card. Higher is better.",
+      "By day, talk to people. Make friends and deals, or lie about your card.",
+      "Every night, everyone votes, and one person is taken.",
+      "The last two add up their cards. If it's enough, the door opens and they both win."
     ]
   }
 };

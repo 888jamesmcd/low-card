@@ -706,10 +706,10 @@ function renderPossess(container) {
 function renderPossessedEnd(container) {
   const human = getHuman();
   const didGoodWin = getWinningSide() === "good";
-  const didYouWin = human.isPossessed !== didGoodWin;
+  const youWon = didYouWin();
   const left = alivePlayers();
   const panel = addBox(container, "panel centred");
-  panel.append(makeElement("h2", didYouWin ? "You win" : "You lose"));
+  panel.append(makeElement("h2", youWon ? "You win" : "You lose"));
 
   let story;
   if (didGoodWin) {
@@ -731,8 +731,8 @@ function renderPossessedEnd(container) {
       ? "The last two look at each other and start to laugh, in the same voice. There's nobody left to find."
       : "Nobody is pretending any more. There are more of them than there are of the rest, and the lights are going out.";
   }
-  panel.append(makeElement("p", story, didYouWin ? "quote gold" : "quote"));
-  if (didYouWin && !human.alive) panel.append(makeElement("p", "You didn't live to see it, but your side won.", "muted"));
+  panel.append(makeElement("p", story, youWon ? "quote gold" : "quote"));
+  if (youWon && !human.alive) panel.append(makeElement("p", "You didn't live to see it, but your side won.", "muted"));
 
   panel.append(makeElement("h3", "What everyone was"));
   const cards = addBox(panel, "end-cards");
