@@ -96,6 +96,8 @@ const VOTING = {
   allyPoints: 2,       // added when the target is the rival of one of my allies
   alliancePoints: 5,   // added when the voter's alliance has chosen the target
   memberPoints: -4,    // added when the target is in the voter's own alliance
+  thinkingPoints: 3,   // added when you suggested the target, and they said they'd think about it
+  defendedPoints: -8,  // added when they told you to leave the target alone
   pactPoints: 5        // added when you talked them into voting for the target
 };
 
@@ -196,31 +198,50 @@ const EARLY_OFFERS = {
 //   needsTarget: true if you pick someone to use it on
 //   Every ability works once per game.
 //   claimable:   true if people may say they have it, truthfully or not
+//   modes:       which kinds of game it's dealt in
 const ABILITIES = {
-  peek: { label: "Peek", rarity: "common", timing: "night", needsTarget: true,
+  peek: { label: "Peek", modes: ["normal"], rarity: "common", timing: "night", needsTarget: true,
     description: "Once: see one player's card." },
-  swap: { label: "Swap", rarity: "common", timing: "night", needsTarget: true,
+  swap: { label: "Swap", modes: ["normal"], rarity: "common", timing: "night", needsTarget: true,
     lowCardTip: "Your card is low. This can get you a better one.",
-    description: "Once: secretly trade cards with someone. They find out in the morning." },
-  shield: { label: "Shield", rarity: "common", timing: "vote", claimable: true,
+    description: "Once: secretly trade cards with someone. In the morning, they'll know it was you." },
+  shield: { label: "Shield", modes: ["normal", "possessed"], rarity: "common", timing: "vote", claimable: true,
     description: "Once: play it after everyone has voted, to keep yourself or someone else safe for the night." },
-  doubleVote: { label: "Double vote", rarity: "common", timing: "night",
+  doubleVote: { label: "Double vote", modes: ["normal", "possessed"], rarity: "common", timing: "night",
     description: "Once: your vote counts twice tonight." },
-  eavesdrop: { label: "Eavesdrop", rarity: "common", timing: "night", needsTarget: true,
+  eavesdrop: { label: "Eavesdrop", modes: ["normal"], rarity: "common", timing: "night", needsTarget: true,
     description: "Once: see every promise one player has made." },
-  forgedCard: { label: "Forged card", rarity: "uncommon", timing: "show",
+  forgedCard: { label: "Forged card", modes: ["normal"], rarity: "uncommon", timing: "show",
     description: "Once, when you show your card, show any number you like." },
-  spareKey: { label: "Spare key", rarity: "uncommon", timing: "passive",
+  spareKey: { label: "Spare key", modes: ["normal"], rarity: "uncommon", timing: "passive",
     description: "Adds to your total at the door." },
-  expose: { label: "Expose", rarity: "uncommon", timing: "night", needsTarget: true,
+  expose: { label: "Expose", modes: ["normal"], rarity: "uncommon", timing: "night", needsTarget: true,
     description: "Once: flip one player's card for everyone to see. They stay in the game." },
-  silence: { label: "Silence", rarity: "uncommon", timing: "night", needsTarget: true,
+  silence: { label: "Silence", modes: ["normal", "possessed"], rarity: "uncommon", timing: "night", needsTarget: true,
     description: "Once: one player can't vote tonight." },
-  reshuffle: { label: "Reshuffle", rarity: "rare", timing: "night",
+  reshuffle: { label: "Reshuffle", modes: ["normal"], rarity: "rare", timing: "night",
     lowCardTip: "Your card is low. A new deal could get you a better one.",
     description: "Once: collect everyone's cards and deal them again." },
-  mirror: { label: "Mirror", rarity: "rare", timing: "passive", claimable: true,
-    description: "The first ability used on you hits its user instead." }
+  mirror: { label: "Mirror", modes: ["normal"], rarity: "rare", timing: "passive", claimable: true,
+    description: "The first ability used on you hits its user instead." },
+
+  // Only in Possessed mode. forGood: never dealt to the possessed.
+  lantern: { label: "Lantern", modes: ["possessed"], rarity: "uncommon", timing: "night", needsTarget: true,
+    claimable: true, forGood: true,
+    description: "Once: hold it up to someone's card. You'll see if their number is red." },
+  oldFile: { label: "Old file", modes: ["possessed"], rarity: "common", timing: "night", needsTarget: true,
+    forGood: true,
+    description: "Once: read one person's file. It lists two numbers, and one of them is really theirs." },
+  salt: { label: "Salt", modes: ["possessed"], rarity: "common", timing: "night", needsTarget: true,
+    canPickSelf: true, claimable: true, forGood: true,
+    description: "Once: keep yourself or someone else safe from the next possession." },
+  exorcism: { label: "Exorcism", modes: ["possessed"], rarity: "rare", timing: "night", needsTarget: true,
+    forGood: true,
+    description: "Once: bring back someone who was turned. It does nothing to the two who started out possessed." },
+  pinnedNote: { label: "Pinned note", modes: ["possessed"], rarity: "common", timing: "night", needsTarget: true,
+    description: "Once: pin up a note that says someone is possessed. It doesn't have to be true, and nobody knows who wrote it." },
+  lastWord: { label: "Last word", modes: ["possessed"], rarity: "uncommon", timing: "passive",
+    description: "If you're voted out, everyone finds out whether the person you voted for is possessed." }
 };
 
 // How many of each rarity are dealt. Everyone else gets a common one.
@@ -258,7 +279,9 @@ const VOTE_REASONS = {
   threat: "saw your alliances as a threat",
   allies: "were helping an ally who wanted you gone",
   pact: "had agreed to do it",
+  asked: "had been thinking about it since someone suggested it",
   alliance: "voted with their alliance",
+  suspicion: "thought you were possessed",
   none: "had no strong reason"
 };
 
@@ -665,6 +688,22 @@ const LINES = {
     "\"Why would you... no. Thank you. I'll use the {ability} well.\"",
     "\"Then we're in this together now. You know that, don't you?\""
   ],
+  // When they might do it, but won't promise.
+  replyThinking: [
+    "\"{other}? Let me think about it.\"",
+    "\"Maybe. Let me sit with that until tonight.\"",
+    "{name} glances at {other}. \"I'm not saying yes. I'm not saying no.\"",
+    "\"I'd thought about {other} too. Leave it with me.\"",
+    "\"I'll think about it. Don't count on me yet.\""
+  ],
+  // When you tell them about an ability you've already used.
+  replyUsedAbility: [
+    "\"The {ability}. So that was you.\"",
+    "\"Used it already? Then you're as bare as the rest of us.\"",
+    "{name} thinks back. \"The {ability}. That explains a few things.\"",
+    "\"At least you're telling me. Most people wouldn't.\"",
+    "\"No more {ability}, then. I'd keep that quiet.\""
+  ],
   // When someone stops you in the corridor to ask about your card.
   approach: [
     "\"Stop. Show me your card.\"",
@@ -836,6 +875,14 @@ const LINES = {
     "\"No, you don't.\"",
     "{name} smiles without any warmth. \"The {card}. Of course.\""
   ],
+  // The same, but when they were the one who asked for your card.
+  replyStillWary: [
+    "\"The {card}. I asked, and I still don't believe you.\"",
+    "{name} watches your hands, not your face. \"The {card}. So you say.\"",
+    "\"You answered fast. That doesn't make it true.\"",
+    "\"The {card}? I wanted to hear how you'd say it. I'm still wary of you.\"",
+    "{name} takes half a step back. \"I'll remember you said the {card}.\""
+  ],
   replyDistrust: [
     "\"I don't care what card you have. I don't trust you.\"",
     "\"You could be holding the best card in here. I'd still vote for you.\"",
@@ -844,6 +891,22 @@ const LINES = {
     "\"Say what you like. I know what you are.\""
   ]
 };
+
+// Lines about things you've done before. Nobody says these on day 1, because
+// you've only just met.
+const NOT_ON_DAY_ONE = [
+  "\"You've never crossed me. I keep track of that.\"",
+  "\"I haven't forgotten.\"",
+  "\"You know what you did.\"",
+  "\"You've been fair to me. I don't forget that either.\"",
+  "\"That's another one I owe you.\"",
+  "\"You've been straight with me so far.\"",
+  "\"Here comes the next lie.\"",
+  "\"I keep waiting for you to let me down. You haven't yet.\"",
+  "\"I know you've been talking about me.\"",
+  "\"I'm with you. You know that.\"",
+  "\"There's my favourite face.\""
+];
 
 // Extra lines that only one personality says. They are mixed in with the ones above.
 const PERSONALITY_LINES = {
@@ -1088,6 +1151,7 @@ const YOUR_LINES = {
   bringAlliance: ["Come in with us. We look after each other.", "We have room for one more. I want it to be you."],
   startAlliance: ["Let's stick together, you and me.", "I want us to be in this together. An alliance."],
   shareAbility: ["I have the {ability}. Now you know.", "I'm telling you this because I trust you. I've got the {ability}."],
+  tellUsedAbility: ["I had the {ability}. I've used it.", "You should know, I've already played my {ability}."],
   giveAbility: ["Take my {ability}. I want you to have it.", "Here. The {ability}. It's yours now."],
   wontSay: ["I'd rather not say.", "My card is my business.", "Not today."],
   askCard: ["What card do you have?", "What are you holding? Honestly."],
@@ -1101,6 +1165,7 @@ const YOUR_LINES = {
   tellGroup: ["{other} and {third} are working together.", "Watch {other} and {third}. They're on the same side."],
   tellPromise: ["{other} promised {third} their vote.", "{other} told {third} they'd be safe tonight."],
   tellSuspicion: ["Don't trust {other}.", "I'd be careful around {other}."],
+  askSuspect: ["Who do you think it is?", "If you had to guess, who's possessed?"],
   askAllies: ["Who are you with, in here?", "Who are you working with?", "Who's on your side?"]
 };
 
@@ -1272,6 +1337,278 @@ const NIGHT_EVENTS = [
     bad: { effect: "loseTalk", text: "The last one opens its eyes when you do. You remember nothing else until morning." },
     safeText: "You feel something sit down on the end of your bed. You don't look." }
 ];
+
+// ---------------------------------------------------------------
+// POSSESSED MODE (used by possessed.js)
+// ---------------------------------------------------------------
+
+const POSSESSED = {
+  startWith: 2,        // the lowest cards, this many of them, start out possessed
+  youChance: 0.3,      // the chance that you're one of them
+  everyNights: 3,      // they can turn somebody on every third night
+  minPeople: 4,        // but only if at least this many are left after the vote
+  partnerTrust: 4,     // how much the possessed trust each other, at least
+  fibChance: 0.2,      // the chance that a good AI lies about its number, out of fear
+  turnLuck: 4,         // how much of their choice of who to turn is down to chance
+  bluffLantern: 0.3,   // how often a possessed AI says it has the Lantern, if asked
+  falseAccuse: 0.12    // chance each day that a suspected, possessed AI accuses someone
+};
+
+// How an AI decides who is possessed. It adds up points for each clue. More
+// points means more suspicious.
+const SUSPICION = {
+  certain: 7,          // it has seen that their number is red
+  provenLie: 3.5,      // it knows they lied about their number. Frightened people do that too
+  clash: 2,            // someone else says they have the same number
+  changedNumber: 2.5,  // they've said two different numbers
+  goodNumber: -0.75,   // they've said a number, and nobody disagrees
+  refused: 1.5,        // they wouldn't say
+  silent: 0.7,         // nobody has told it their number. Added for each day so far
+  maxSilent: 3,
+  fileRed: 2,          // an Old file says they might have one of the lowest cards
+  fileClear: -2,       // an Old file says they can't have
+  cleared: -5,         // a Lantern showed that they weren't possessed
+  clearedOld: -1.5,    // the same, but somebody has been turned since then
+  votedOutRed: -1.25,  // they voted for someone who turned out to be possessed
+  sparedRed: 0.5,      // they were there, and voted for somebody else
+  votedOutGood: 0.4,   // they voted for someone who turned out to be good
+  lanternClaim: 3.5,   // somebody says their Lantern showed them red
+  accusation: 0.7,     // somebody accused them in front of everyone, without proof
+  distrusted: 0.3,     // multiplies those two if it doesn't like the accuser
+  wrongAccuser: 2.5,   // they accused someone who turned out to be good
+  wrongLantern: 5,     // the same, but they said a Lantern had shown them
+  rightAccuser: -3,    // they accused someone who turned out to be possessed
+  note: 1.5,           // a Pinned note names them
+  helpfulAbility: -1,  // they say they have an ability that the possessed don't get
+  toldByYou: 1.5,      // you warned it about them, and it believed you
+  gossip: 0.6,         // another AI did
+  maxHeard: 3,         // the most that warnings can add up to
+  reaction: 0.4,       // multiplies how weak their first reaction looked
+  maxHunch: 1.5,       // everyone has a random hunch about everyone, from 0 up to this
+
+  // What the points mean.
+  suspectFrom: 1.5,    // worth mentioning
+  strongFrom: 3,       // worth acting on
+  sureFrom: 5.5,       // no longer protects them, whoever they are
+
+  // How it votes.
+  dislike: 0.4,        // how much liking or disliking someone counts, for each point
+  sparePartner: -8,    // the possessed avoid voting for each other
+  giveUpOn: 4,         // unless the others suspect them this much, on average
+  knowsTooMuch: 3      // the possessed go after anyone who has seen a red number
+};
+
+// How likely an AI is to say what it suspects, when you first ask about someone.
+const SUSPICION_TALK = 0.6;
+
+// The same situations as LINES, for when the normal ones don't fit this mode.
+const POSSESSED_LINES = {
+  // When the two of you are on the same side.
+  greetingPartner: [
+    "\"Not so close. They'll notice.\"",
+    "{name} smiles with too many teeth, then puts them away.",
+    "\"It's quiet in here, with just the two of us listening.\"",
+    "\"Who do they suspect? Tell me it isn't me.\"",
+    "{name} doesn't blink. Neither do you. It's restful."
+  ],
+  claimPartner: [
+    "\"I'm telling everyone it's the {card}. Remember that.\"",
+    "\"If anyone asks, I have the {card}.\"",
+    "{name} holds up the red number and grins. \"The {card}, if they ask.\"",
+    "\"The {card}. That's the story. What's yours?\"",
+    "\"As far as they know? The {card}.\""
+  ],
+
+  demandRefused: [
+    "\"Then we're done here.\"",
+    "{name} takes a step back. \"What colour is it?\"",
+    "\"Good people say their number. They say it straight away.\"",
+    "\"That tells me enough.\"",
+    "\"Fine. I'll make up my own mind about you.\""
+  ],
+  demandDoubted: [
+    "\"I don't believe you. So no.\"",
+    "{name} studies your eyes for too long. \"No.\"",
+    "\"That's what one of them would say.\"",
+    "\"Everyone says a number. Two people are lying.\"",
+    "\"Then you won't mind if I ask around first.\""
+  ],
+  demandTooLow: [
+    "\"I believe you. But the answer's no.\"",
+    "\"I'm still not sure enough. Sorry.\"",
+    "{name} shakes their head. \"Not tonight.\"",
+    "\"It isn't your number. It's everything else.\"",
+    "\"Thank you for telling me. I still can't.\""
+  ],
+  approach: [
+    "\"Stop. What's your number?\"",
+    "{name} steps into the doorway. \"You haven't told me your number. Why is that?\"",
+    "\"Two of us aren't people any more. Say your number. Let me hear you say it.\"",
+    "{name} holds a candle up to your face. \"Your number. Quickly.\"",
+    "\"I've asked the others. Now I'm asking you. What do you have?\""
+  ],
+  replyBelieved: [
+    "\"The {card}. All right, I believe you.\"",
+    "\"The {card}? Good. That's one I can cross off.\"",
+    "{name} nods. \"The {card}. Nobody else has said that.\"",
+    "\"Thank you. The {card}. I'll remember.\"",
+    "{name} breathes out. \"The {card}. You sound like you.\""
+  ],
+  replyDistrust: [
+    "\"Any of them could say that. I don't trust you.\"",
+    "\"It isn't the number. It's the way you say it.\"",
+    "{name} turns away. \"Save it. I've made up my mind about you.\"",
+    "\"Say what you like. I know what you are.\"",
+    "\"I've seen you stand in the dark and not blink.\""
+  ],
+
+  // When you ask who they think is possessed. {other} is who they suspect.
+  suspectNumber: [
+    "\"{other}. The number they gave doesn't add up.\"",
+    "\"Ask {other} for their number again. Then ask yourself who else has it.\"",
+    "{name} counts on their fingers. \"There's one number too many, and it's {other}'s.\"",
+    "\"{other}. I've heard that number before, from somebody else.\"",
+    "\"{other} is hiding something about that card.\""
+  ],
+  suspectColour: [
+    "\"{other}. I know it. I'd swear on anything you like.\"",
+    "{name} grips your wrist. \"{other} is red. That isn't a guess.\"",
+    "\"I know what {other} is. We have to do it tonight.\"",
+    "\"It's {other}. Red as a cut. Please believe me.\"",
+    "\"{other}. No doubt at all.\""
+  ],
+  suspectVotes: [
+    "\"{other}. Look at how they've been voting.\"",
+    "\"Watch whose name {other} writes. It's never the right one.\"",
+    "\"{other}. Go back over the votes. You'll see it.\"",
+    "{name} lowers their voice. \"{other} keeps voting for the wrong people.\"",
+    "\"When it mattered, {other} wrote a different name.\""
+  ],
+  suspectAccused: [
+    "\"You've heard what they're saying about {other}. I think it's true.\"",
+    "\"{other}. Somebody stood up and said so. That takes nerve.\"",
+    "\"People don't get named for no reason. {other}.\"",
+    "{name} nods toward {other}. \"I can't stop thinking about what was said.\"",
+    "\"{other}. I didn't want to believe it at first.\""
+  ],
+  suspectHeard: [
+    "\"People keep warning me about {other}.\"",
+    "\"{other}. I've heard it from more than one person.\"",
+    "\"I was told to watch {other}. So I have been.\"",
+    "{name} glances over. \"{other}. That's the name I keep hearing.\"",
+    "\"Somebody told me about {other}, and now I can't unsee it.\""
+  ],
+  suspectLook: [
+    "\"{other}. It's only a feeling.\"",
+    "\"{other} looked at their card on the first night and went very still.\"",
+    "\"I don't know. {other}? They smell of cold water.\"",
+    "{name} hesitates. \"{other} never seems to sleep.\"",
+    "\"If I had to guess, {other}. Don't ask me why.\""
+  ],
+  suspectCleared: [
+    "\"{other}? No. I'm as sure of {other} as I am of anyone.\"",
+    "\"Not {other}. I'd put my name to that.\"",
+    "\"{other} is one of us. People, I mean.\"",
+    "{name} shakes their head. \"It isn't {other}.\"",
+    "\"I've stopped worrying about {other}.\""
+  ],
+  suspectUnsure: [
+    "\"I wish I knew. I look at everyone's eyes now.\"",
+    "\"I haven't got anything. Not yet.\"",
+    "{name} shakes their head. \"It could be any of you.\"",
+    "\"Nobody in particular. That's what frightens me.\"",
+    "\"Ask me after tonight.\""
+  ],
+  suspectYou: [
+    "{name} takes a while to answer. \"You.\"",
+    "\"Honestly? I keep coming back to you.\"",
+    "\"You're not going to like it.\" {name} doesn't look away.",
+    "\"I think I might be talking to it.\"",
+    "\"You. Talk me out of it.\""
+  ],
+  // The same question, between two of the possessed.
+  suspectPartner: [
+    "\"{other}. They're half convinced already. Give them a push.\"",
+    "\"Let them have {other}. Nobody will cry for long.\"",
+    "\"I'd go for {other} next.\" {name} licks a thumb and turns an invisible page.",
+    "\"{other} is easy. Say the name and let them do the rest.\"",
+    "\"{other}. But let somebody else say it first.\""
+  ],
+
+  // What someone says as they're taken.
+  lastWordsGood: [
+    "\"You're wrong. You're wrong, and it's still sitting here.\"",
+    "{name} turns the card round. The number is black. \"There. Happy?\"",
+    "\"One of you knows I'm telling the truth.\"",
+    "\"When it's your turn, remember I told you.\"",
+    "\"Look who isn't crying,\" says {name}. \"Look.\""
+  ],
+  lastWordsRed: [
+    "{name} stops pretending to breathe. \"Well done.\"",
+    "\"You took your time.\" It isn't {name}'s voice.",
+    "{name} laughs, and the laugh carries on after the mouth has closed.",
+    "\"This one was getting tight anyway.\"",
+    "{name}'s head tips back, much too far. \"There's always room in one of you.\""
+  ]
+};
+
+// Small talk about the door, for this mode.
+const POSSESSED_ESCAPE = {
+  liked: ["\"It'll open when the last of them is gone. I have to believe that.\"", "\"We get rid of them, and we walk out. All of us who are left.\"", "\"If I start talking strangely, don't wait. Promise me.\""],
+  neutral: ["\"It won't open while one of them's in here. I wouldn't either.\"", "\"Find the red ones. Then we can talk about the door.\""],
+  disliked: ["\"I'd open it faster without you in here.\"", "\"Why? In a hurry to get out, are you? All of you?\""]
+};
+
+// What people see when you react to your card, for this mode.
+const POSSESSED_HINTS = {
+  smile: "Looks like you've nothing to hide. Optimists like it, suspicious people don't.",
+  eyeRoll: "Everyone feels for you, but it looks like bad news.",
+  pokerFace: "Gives nothing away.",
+  nervous: "Looks a little guilty. Protective people warm to you, paranoid ones don't.",
+  laugh: "Makes one friend and one enemy, at random."
+};
+
+// Night events that only happen in this mode. {colour} is "red" or "black".
+const POSSESSED_EVENTS = [
+  { text: "There's a nurse at the end of the corridor, holding a chart. She has no face, but she's waiting for you.",
+    chance: 0.5, brave: "Take the chart", safe: "Walk the other way",
+    good: { effect: "learnColour", text: "One line has been filled in. {other}. Colour of number: {colour}." },
+    bad: { effect: "loseTalk", text: "The chart is your own. You read it all night, and can't remember a word." },
+    safeText: "Her shoes squeak behind you as far as your door." },
+  { text: "{other} is standing in the dormitory, facing the wall, whispering.",
+    chance: 0.5, brave: "Go close enough to listen", safe: "Pretend to be asleep",
+    good: { effect: "learnColour", text: "{other} is asleep on their feet. The card has slipped from their hand. The number is {colour}." },
+    bad: { effect: "enemy", text: "The whispering stops. {other} turns round, wide awake, and wants to know what you're doing." },
+    safeText: "It goes on until it gets light. You never make out the words." }
+];
+
+// The home screen. Each kind of game has a name, a line about it, the story it
+// starts with and how it works, step by step.
+const MODES = {
+  normal: {
+    label: "Normal",
+    tagline: "Everyone wants a strong partner. The last two try the door.",
+    steps: [
+      "Everyone is dealt one secret card. Higher is better.",
+      "By day, talk to people. Make friends and deals, or lie about your card.",
+      "Every night, everyone votes, and one person is taken.",
+      "The last two add up their cards. If it's enough, the door opens and they both win."
+    ]
+  },
+  possessed: {
+    label: "Possessed",
+    tagline: "Two of you aren't people any more. Find them before they're all that's left.",
+    steps: [
+      "The two lowest cards are possessed. Their numbers are red, and they know each other.",
+      "Nobody can prove their number. If two people say the same one, somebody is lying.",
+      "Every night, everyone votes, and one person is taken. Then you all see their number, and its colour.",
+      "Every third night, the possessed turn one more person. It might be you, and then you're on their side.",
+      "Get rid of all of them and everyone else wins. If one of them reaches the last two, or they outnumber the rest, they win."
+    ]
+  }
+};
+const POSSESSED_INTRO = "You wake on a cold floor, with a playing card in your hand. Somebody is crying. " +
+  "Two people are only pretending to.";
 
 // How many games the "Simulate many" debug button runs.
 const SIMULATION_GAMES = 500;

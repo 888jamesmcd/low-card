@@ -4,7 +4,7 @@
 // render() only READS `game` and redraws the screen. It never changes it.
 
 // Everything about the current game lives in this one object.
-let game = newSetupState(SETTINGS.defaultPlayers);
+let game = newSetupState(SETTINGS.defaultPlayers, "normal");
 
 // Whether the debug panel is showing. Kept outside `game` so that it
 // stays on when you start a new game.
@@ -27,6 +27,11 @@ function randomInt(min, max) {
 // Returns the average of a list of numbers.
 function average(numbers) {
   return numbers.reduce((sum, number) => sum + number, 0) / numbers.length;
+}
+
+// Rounds a number to one decimal place.
+function round(number) {
+  return Math.round(number * 10) / 10;
 }
 
 // Picks one key from an object like { good: 4, clash: 1 }.
@@ -93,10 +98,11 @@ function alivePlayers() {
 // 2. SETTING UP A GAME
 // ---------------------------------------------------------------
 
-// Builds the state for the setup screen, before any cards are dealt.
-function newSetupState(playerCount) {
+// Builds the state for the home screen, before any cards are dealt.
+function newSetupState(playerCount, mode = "normal") {
   return {
     screen: "setup",          // which screen is showing
+    mode: mode,               // a key from MODES in data.js
     playerCount: playerCount,
     humanName: "",            // what the others call you
     recentLines: [],          // lines used lately, so they don't repeat too soon
@@ -138,10 +144,19 @@ function newSetupState(playerCount) {
     myVote: null,             // who you voted for, while you decide about your Shield
     silencedIds: [],          // who can't vote tonight
     doubleVoterIds: [],       // whose vote counts twice tonight
+    swappedWith: [],          // who you've swapped cards with, once you both know
     reshuffled: false,        // whether the cards have been dealt again this game
     reply: null,              // the last thing said to you: { fromId, line }
     reading: null,            // the votes being read out (see planReading)
-    lastNight: null           // the most recent vote, filled in by runNight()
+    lastNight: null,          // the most recent vote, filled in by runNight()
+    nights: [],               // every vote so far: { day, votes, takenId, wasRed }
+
+    // Only used in Possessed mode (see possessed.js).
+    possession: null,         // the last time they tried to turn someone: { day, targetId, isBlocked }
+    saltedIds: [],            // who is safe from the next possession
+    pinnedIds: [],            // everyone named by a Pinned note
+    accusations: [],          // everything said in public: { day, fromId, aboutId, hasProof }
+    accusedToday: null        // what happened when you accused someone this evening
   };
 }
 
@@ -164,7 +179,7 @@ function dealPlayers(withHuman) {
   const names = shuffle(NAMES);
   const pasts = shuffle(PASTS);
   const abilities = dealAbilities();
-  if (withHuman) favourLowCard(cards);
+  if (withHuman && !isPossessedMode()) favourLowCard(cards);
 
   game.players = [];
   for (let id = 0; id < game.playerCount; id++) {
@@ -178,27 +193,43 @@ function dealPlayers(withHuman) {
       personality: isHuman ? null : pickRandom(Object.keys(PERSONALITIES)),
       card: cards[id],                      // the card they really have
       knownCard: cards[id],                 // the card they think they have
+      swappedById: null,                    // who swapped with them tonight, until they notice
       ability: abilities[id],               // a key from ABILITIES in data.js
       abilityUsed: false,
       spareAbilities: [],                   // any others they have, waiting their turn (see giveAbility)
       gaveAbilityTo: null,                  // who they gave theirs to, if anyone
       alive: true,
+      isPossessed: false,                   // the rest of these are for Possessed mode
+      turnedOn: null,                       // the night they were turned, if they were
+      isFibber: false,                      // a good player who lies about their number
       reaction: null,                       // a key from REACTIONS in data.js
       lieCard: null,                        // the false number it is claiming, if any
       // What this player has been told, and the cards they have been shown.
       // seen is like { playerId: card } and abilityClaims { playerId: ability }.
       // refused has the id of anyone who wouldn't tell them their card.
-      memory: { claims: [], promises: [], seen: {}, abilityClaims: {}, refused: [] }
+      memory: { claims: [], promises: [], seen: {}, abilityClaims: {}, refused: [],
+        // Only in Possessed mode: numbers whose colour they've seen, files they've
+        // read, warnings they believed, and their own hunches.
+        colours: {}, files: {}, doubts: {}, hunches: {} }
     });
   }
   game.day = 1;
   startRelationships();
+  if (isPossessedMode()) {
+    startPossessed();
+    bondPossessed();
+  }
+}
+
+// Returns every ability that's dealt in this kind of game.
+function getAbilityKeys() {
+  return Object.keys(ABILITIES).filter(key => ABILITIES[key].modes.includes(game.mode));
 }
 
 // Picks everyone's abilities: maybe a rare one, one or two uncommon ones, and
 // common ones for the rest. Returns them shuffled, one per player.
 function dealAbilities() {
-  const ofRarity = rarity => Object.keys(ABILITIES).filter(key => ABILITIES[key].rarity === rarity);
+  const ofRarity = rarity => getAbilityKeys().filter(key => ABILITIES[key].rarity === rarity);
   const dealt = [];
   if (Math.random() < RARITY.rareChance) dealt.push(pickRandom(ofRarity("rare")));
   const uncommonCount = randomInt(RARITY.uncommonMin, RARITY.uncommonMax);
@@ -247,6 +278,7 @@ function revealReactions() {
     if (!player.isHuman) player.reaction = pickAiReaction(player);
   }
   for (const player of game.players) applyReaction(player);
+  if (isPossessedMode()) bondPossessed();   // they see past each other's act
 }
 
 // Changes how the others feel about a player because of their reaction.
@@ -269,16 +301,16 @@ function applyReaction(player) {
 // suggested a high card and this is in the low third, or the other way round.
 // After a reshuffle it proves nothing, because everyone's card has changed.
 function reactionClashes(player, card) {
-  if (game.reshuffled) return false;
+  if (game.reshuffled || isPossessedMode()) return false;
   const looks = REACTIONS[player.reaction].looks;
   const third = getCardThird(card);
   return (looks === "high" && third === "low") || (looks === "low" && third === "high");
 }
 
-// Goes back to the setup screen, keeping the same player count.
+// Goes back to the home screen, keeping the same kind of game and player count.
 function playAgain() {
   const name = game.humanName;
-  game = newSetupState(game.playerCount);
+  game = newSetupState(game.playerCount, game.mode);
   game.humanName = name;
   render();
 }
@@ -468,12 +500,23 @@ function scoreVote(voter, target) {
   }
   // With two alliances, the target of one can be a member of the other.
   if (inSameAlliance(voter.id, target.id)) score.alliance += VOTING.memberPoints;
-  score.total += score.alliance;
+  score.asked = getAskedPoints(voter, target);
+  score.total += score.alliance + score.asked;
   return score;
+}
+
+// What you've asked this AI today can tip its vote: it's thinking about your idea,
+// or it has told you to leave this person alone, and means it.
+function getAskedPoints(voter, target) {
+  const answers = getTalksToday().filter(talk => talk.speakerId === voter.id &&
+    talk.outcome.type === "noPact" && talk.outcome.targetId === target.id).map(talk => talk.outcome);
+  if (answers.some(answer => answer.isProtecting)) return VOTING.defendedPoints;
+  return answers.some(answer => answer.isThinking) ? VOTING.thinkingPoints : 0;
 }
 
 // Scores a target by what this AI thinks itself, ignoring its alliance.
 function scoreAlone(voter, target) {
+  if (isPossessedMode()) return scorePossessed(voter, target);
   const weights = PERSONALITIES[voter.personality];
   const estimate = estimateCard(voter, target);
 
@@ -505,6 +548,7 @@ function scoreAlone(voter, target) {
   return {
     targetId: target.id,
     weakness: weakness,
+    suspicion: 0,             // only in Possessed mode
     dislike: dislike,
     threat: threat,
     allies: allies,
@@ -516,6 +560,7 @@ function scoreAlone(voter, target) {
 // Returns everyone this AI is willing to vote for.
 function getVoteTargets(voter) {
   const others = alivePlayers().filter(player => player.id !== voter.id);
+  if (isPossessedMode()) return others;
   if (!PERSONALITIES[voter.personality].sparesFriends) return others;
 
   const notFriends = others.filter(
@@ -537,7 +582,7 @@ function scoreAllTargets(voter) {
 function findVoteReason(chosen, scores) {
   let reason = "none";
   let biggest = 0;
-  for (const part of ["weakness", "dislike", "threat", "allies", "pact", "alliance"]) {
+  for (const part of ["weakness", "dislike", "threat", "allies", "pact", "alliance", "asked", "suspicion"]) {
     const standsOutBy = chosen[part] - average(scores.map(score => score[part]));
     if (standsOutBy > biggest) {
       biggest = standsOutBy;
@@ -579,7 +624,8 @@ function beginDay() {
   game.approachedBy = [];
   game.partnersToday = [];
   game.tip = null;
-  game.morningNote = null;
+  game.morningNote = describePossessionNews();
+  game.accusedToday = null;
   game.scandals = [];
   game.nightNotes = [];
   game.silencedIds = [];
@@ -589,25 +635,41 @@ function beginDay() {
   for (const player of alivePlayers()) takeNextAbility(player);
 }
 
-// Everyone looks at their card in the morning, and notices if it was swapped.
+// Everyone looks at their card in the morning, and notices if it was swapped. They
+// also work out who did it, and so which card that person is holding.
 function checkCards() {
   for (const player of alivePlayers()) {
+    const swapper = player.swappedById === null ? null : getPlayer(player.swappedById);
     if (player.isHuman && player.knownCard !== player.card) {
-      game.morningNote = `Someone swapped your card in the night. ` +
+      game.morningNote = `${swapper ? swapper.name : "Someone"} swapped cards with you in the night. ` +
         `You had the ${player.knownCard}. Now you have the ${player.card}.`;
     }
+    const oldCard = player.knownCard;
     player.knownCard = player.card;
+    player.swappedById = null;
+    if (swapper && swapper.alive && swapper.card === oldCard) {
+      learnCard(player, swapper.id, oldCard);
+      forgetClaims(player, swapper.id);
+      if (player.isHuman) game.swappedWith.push(swapper.id);
+      if (swapper.isHuman) game.swappedWith.push(player.id);
+    }
   }
 }
 
 // Starts a new day and shows the day screen.
 function startDay() {
   beginDay();
-  game.screen = game.day === SETTINGS.revealDay ? "reveal" : "day";
+  game.screen = isRevealDay() ? "reveal" : "day";
   render();
 }
 
 // --- The day 3 reveal ---
+
+// Does everyone have to show their card today? Not in Possessed mode, because
+// nobody can prove their number there.
+function isRevealDay() {
+  return game.day === SETTINGS.revealDay && !isPossessedMode();
+}
 
 // Runs when you click someone on the reveal screen. If you have a forged card,
 // you get to decide what to show them first.
@@ -674,7 +736,7 @@ function runTalkRound() {
 // Runs a whole day without you, for when you are out or simulating.
 function runDay() {
   beginDay();
-  if (game.day === SETTINGS.revealDay) runReveal(null);
+  if (isRevealDay()) runReveal(null);
   finishDay();
 }
 
@@ -683,6 +745,7 @@ function finishDay() {
   while (game.roundsDone < TALKS.perDay) runTalkRound();
   applyRivalTalks();
   game.allianceNews = [];
+  if (isPossessedMode()) runAccusations();
   updateAlliances();
   compareStories();
   observeTalks();
@@ -771,6 +834,9 @@ function applyOutcome(speaker, listener, outcome, starterId) {
   if (outcome.type === "abilityClaim" && speaker.isHuman && believesAbility(listener, speaker, outcome.ability)) {
     changeRelationship(listener.id, speaker.id, RELATIONSHIP.sharedAbility);
   }
+  if (outcome.type === "usedAbility" && takesTheirWord(listener, speaker)) {
+    changeRelationship(listener.id, speaker.id, RELATIONSHIP.sharedAbility);
+  }
   if (outcome.type === "gift") giveAbility(speaker, listener);
   if (outcome.type === "wontSay") {
     changeRelationship(listener.id, speaker.id, RELATIONSHIP.refusedCard);
@@ -794,6 +860,7 @@ function changeBothWays(idA, idB, amount) {
 
 // Decides which number an AI says it has: the truth, or a higher number.
 function chooseClaim(ai, listener) {
+  if (isPossessedMode()) return chooseNumberToSay(ai);
   // Stick to what it last told this person, unless that no longer works.
   const told = game.talks.filter(talk =>
     talk.speakerId === ai.id && talk.listenerId === listener.id &&
@@ -838,17 +905,24 @@ function hearClaim(listener, aboutId, card, fromId) {
     claim => claim.aboutId === aboutId && claim.card === card);
   const canCatch = fromId === aboutId || CLAIMS.caughtByGossip;
   const told = getToldCards(listener, aboutId);
-  if (isFirstTime && canCatch && isKnownLie(listener, aboutId, card)) {
+  // Was it true when they said it? After a swap, an honest answer can look wrong.
+  const wasTrue = card === getPlayer(aboutId).knownCard;
+  if (fromId === aboutId && arePartners(listener, getPlayer(aboutId))) {
+    // The possessed expect each other to lie.
+    listener.memory.claims.push({ day: game.day, aboutId: aboutId, card: card, fromId: fromId, wasTrue: wasTrue });
+    return;
+  }
+  if (isFirstTime && canCatch && !wasTrue && isKnownLie(listener, aboutId, card)) {
     changeRelationship(listener.id, aboutId, RELATIONSHIP.caughtLying);
   } else if (fromId === aboutId && told.length > 0 && told[told.length - 1] !== card) {
     // They told this person a different number last time.
     changeRelationship(listener.id, aboutId, RELATIONSHIP.changedStory);
   }
-  listener.memory.claims.push({ day: game.day, aboutId: aboutId, card: card, fromId: fromId });
+  listener.memory.claims.push({ day: game.day, aboutId: aboutId, card: card, fromId: fromId, wasTrue: wasTrue });
 
   // A high card makes you a good partner for the door, so being believed wins
   // trust. It only counts when the claimer says it in person.
-  if (isFirstTime && fromId === aboutId && !listener.isHuman &&
+  if (isFirstTime && fromId === aboutId && !listener.isHuman && !isPossessedMode() &&
       isHighCard(card) && believesClaim(listener, aboutId, card)) {
     changeRelationship(listener.id, aboutId, RELATIONSHIP.believedHighCard);
   }
@@ -922,7 +996,7 @@ function isObviousForgery(listener, card) {
 // had told them a different number, they've been caught lying.
 function discoverCard(viewer, target) {
   const wasLiedTo = viewer.memory.claims.some(claim =>
-    claim.aboutId === target.id && claim.fromId === target.id && claim.card !== target.card);
+    claim.aboutId === target.id && claim.fromId === target.id && claim.card !== target.card && !claim.wasTrue);
   const alreadyKnew = getSeenCard(viewer, target) === target.card;   // old news
   if (wasLiedTo && !alreadyKnew) {
     changeRelationship(viewer.id, target.id, RELATIONSHIP.caughtLying);
@@ -937,6 +1011,7 @@ function discoverCard(viewer, target) {
 // People who really have one tell the truth. Liars pretend to have Shield.
 function chooseAbilityClaim(ai, listener) {
   if (listener.memory.abilityClaims[ai.id]) return null;   // already told them
+  if (isPossessedMode()) return choosePossessedAbilityClaim(ai);
   if (ABILITIES[ai.ability].claimable && !ai.abilityUsed) return ai.ability;
   if (ai.ability === "shield") return null;   // it's used up, and everyone saw
   const lies = Math.random() >= PERSONALITIES[ai.personality].honesty;
@@ -1000,7 +1075,11 @@ function checkMyBluffs() {
 
 // Does this AI believe that a player has a certain ability?
 function believesAbility(ai, target, ability) {
-  if (ai.memory.abilityClaims[target.id] !== ability) return false;
+  return ai.memory.abilityClaims[target.id] === ability && takesTheirWord(ai, target);
+}
+
+// Does this AI trust a player enough to believe what they say about their ability?
+function takesTheirWord(ai, target) {
   const trust = CLAIMS.baseTrust + CLAIMS.perPoint * getRelationship(ai.id, target.id) +
     PERSONALITIES[ai.personality].claimTrust;
   return trust >= CLAIMS.believedFrom;
@@ -1093,7 +1172,7 @@ function pickGossip(speaker, listener, aboutId) {
       options.promise.push({ kind: "promise", aboutId: promise.fromId, promise: promise });
     }
   }
-  const rival = getRival(speaker.id);
+  const rival = getRivalToName(speaker);
   if (rival && isThird(rival.id)) {
     options.suspicion.push({ kind: "suspicion", aboutId: rival.id });
   }
@@ -1102,6 +1181,15 @@ function pickGossip(speaker, listener, aboutId) {
   // a long list of card claims.
   const kinds = Object.keys(options).filter(kind => options[kind].length > 0);
   return kinds.length > 0 ? pickRandom(options[pickRandom(kinds)]) : null;
+}
+
+// Who someone warns others about: whoever they dislike most, or in Possessed
+// mode, whoever they suspect.
+function getRivalToName(speaker) {
+  if (!isPossessedMode()) return getRival(speaker.id);
+  if (speaker.isHuman) return null;
+  const suspect = getMainSuspect(speaker);
+  return suspect && suspect.points >= SUSPICION.suspectFrom ? suspect.player : null;
 }
 
 // A player is told something about a third player.
@@ -1113,6 +1201,7 @@ function hearGossip(speaker, listener, gossip) {
     const believes = getRelationship(listener.id, speaker.id) >=
                      getRelationship(listener.id, gossip.aboutId);
     if (believes) changeRelationship(listener.id, gossip.aboutId, RELATIONSHIP.suspicion);
+    if (believes && isPossessedMode()) addDoubt(listener, gossip.aboutId, SUSPICION.gossip);
   }
 }
 
@@ -1150,12 +1239,18 @@ function showReply(speaker, listener, outcome) {
   game.reply = { fromId: ai.id, line: line };
 }
 
+// Are you only saying your card because this AI asked for it?
+function askedForCard(ai, outcome) {
+  const chat = game.chats[ai.id];
+  return outcome.isDeal === true || Boolean(chat && chat.want && chat.want.type === "card");
+}
+
 // Picks how an AI replies to something you said.
 // It runs after the outcome, so the AI has already taken in what you told it.
 function pickReplyLine(ai, outcome) {
   const situations = {
     good: "replyGood", clash: "clash", promise: "replyPromise", show: "replyShow",
-    pact: "replyAgreed", gift: "replyGift"
+    pact: "replyAgreed", gift: "replyGift", usedAbility: "replyUsedAbility"
   };
   let situation = situations[outcome.type];
 
@@ -1167,7 +1262,7 @@ function pickReplyLine(ai, outcome) {
     if (told.length > 1 && told[told.length - 2] !== outcome.card) situation = "replyChangedStory";
     // They hold that card themselves, or have seen it in someone else's hand.
     if (isKnownLie(ai, getHuman().id, outcome.card)) situation = "replyImpossible";
-    else if (dislikesYou) situation = "replyDistrust";
+    else if (dislikesYou) situation = askedForCard(ai, outcome) ? "replyStillWary" : "replyDistrust";
   }
   if (outcome.type === "show") {
     if (reactionClashes(getHuman(), outcome.card)) situation = "replyShowPlayed";
@@ -1255,8 +1350,8 @@ function pickTip() {
 
   const ally = pickRandom(allies);
   const lines = [];
-  const rival = getRival(ally.id);
-  if (rival) lines.push(fillLine("tipDistrust", { other: rival.name }, ally, false));
+  const rival = getRivalToName(ally);
+  if (rival && !rival.isHuman) lines.push(fillLine("tipDistrust", { other: rival.name }, ally, false));
 
   const busiest = getTalkPairs().find(pair =>
     pair.count > 1 && ![pair.idA, pair.idB].some(id => id === human.id || id === ally.id));
@@ -1272,9 +1367,12 @@ function pickTip() {
 // Picks what someone says: a line for the situation, sometimes one that only
 // their personality uses. Then it adds their tell and fills in the gaps.
 function fillLine(situation, values, speaker, isLying) {
-  const ownLines = PERSONALITY_LINES[speaker.personality][situation];
-  const useOwn = ownLines !== undefined && Math.random() < PERSONALITY_LINE_CHANCE;
-  let line = pickFreshLine(useOwn ? ownLines : LINES[situation]);
+  // Possessed mode has its own lines for some situations.
+  const modeLines = isPossessedMode() ? POSSESSED_LINES[situation] : undefined;
+  const ownLines = (PERSONALITY_LINES[speaker.personality][situation] || [])
+    .filter(line => game.day > 1 || !NOT_ON_DAY_ONE.includes(line));
+  const useOwn = !modeLines && ownLines.length > 0 && Math.random() < PERSONALITY_LINE_CHANCE;
+  let line = pickFreshLine(modeLines || (useOwn ? ownLines : LINES[situation]));
   if (showsTell(speaker, situation, isLying)) line = addTell(line, situation, speaker.tell);
   return fillGaps(line, values, speaker);
 }
@@ -1307,7 +1405,8 @@ function showsTell(speaker, situation, isLying) {
   const fits = tell.when === "lying" ? claims : smallTalk;
   if (!fits.includes(situation)) return false;
 
-  const isGuilty = tell.when === "lying" ? isLying : getCardThird(speaker.knownCard) === "low";
+  const hasBadCard = isPossessedMode() ? speaker.isPossessed : getCardThird(speaker.knownCard) === "low";
+  const isGuilty = tell.when === "lying" ? isLying : hasBadCard;
   return Math.random() < (isGuilty ? TELL_CHANCES.shows : TELL_CHANCES.falseAlarm);
 }
 
@@ -1324,7 +1423,7 @@ function addTell(line, situation, tellKey) {
 // Picks what someone says when you walk up to them.
 function pickGreeting(ai) {
   const feeling = getRelationship(ai.id, getHuman().id);
-  if (feeling <= TALKS.distrustFrom) return fillLine("replyDistrust", {}, ai, false);
+  if (arePartners(ai, getHuman())) return fillLine("greetingPartner", {}, ai, false);
   const situations = {
     liked: "greetingLiked", neutral: "greetingNeutral", disliked: "greetingDisliked"
   };
@@ -1352,7 +1451,10 @@ function pickTalkLine(speaker, outcome) {
     pact: "replyPact", noPact: "replyNoPact",
     alliance: "replyAlliance", noAlliance: "replyNoAlliance" };
   if (simple[outcome.type]) situation = simple[outcome.type];
-  if (outcome.type === "noPact" && !outcome.isProtecting) situation = "replyNoPactUnsure";
+  if (outcome.type === "noPact" && !outcome.isProtecting) {
+    situation = outcome.isThinking ? "replyThinking" : "replyNoPactUnsure";
+  }
+  if (outcome.type === "claim" && arePartners(speaker, getHuman())) situation = "claimPartner";
   if (outcome.isHelp) situation = "troubleHelp";
   if (outcome.targetId !== undefined) values.other = getPlayer(outcome.targetId).name;
   if (outcome.type === "claim" || outcome.type === "show") values.card = outcome.card;
@@ -1463,6 +1565,11 @@ function useAbility(user, target) {
   if (key === "expose") useExpose(user, target);
   if (key === "silence") useSilence(user, target);
   if (key === "reshuffle") useReshuffle(user);
+  if (key === "lantern") useLantern(user, target);
+  if (key === "oldFile") useOldFile(user, target);
+  if (key === "salt") useSalt(user, target);
+  if (key === "exorcism") useExorcism(user, target);
+  if (key === "pinnedNote") usePinnedNote(user, target);
 }
 
 // Double vote: the user's vote counts twice tonight.
@@ -1478,16 +1585,23 @@ function usePeek(user, target) {
   if (user.isHuman) addNote(`You peeked at ${target.name}'s card. It's the ${target.card}.`, false, "peek", target.card);
 }
 
-// Swap: the two cards change places. The target only notices in the morning,
-// and anyone who had seen either card now believes the wrong thing.
+// Swap: the two cards change places. The target only notices in the morning. Then
+// they know who did it, and which card that person has now. Anyone who had seen either card now believes the wrong thing.
 function useSwap(user, target) {
   [user.card, target.card] = [target.card, user.card];
   user.knownCard = user.card;
+  target.swappedById = user.id;   // they work it out in the morning
   learnCard(user, target.id, target.card);
+  forgetClaims(user, target.id);
   if (user.isHuman) {
     addNote(`You swapped with ${target.name}. You now have the ${user.card}, ` +
       `and they have the ${target.card}.`, false, "swap", user.card);
   }
+}
+
+// What anyone said about this player's card was about the one they had before.
+function forgetClaims(viewer, aboutId) {
+  viewer.memory.claims = viewer.memory.claims.filter(claim => claim.aboutId !== aboutId);
 }
 
 // Eavesdrop: the user finds out about every promise the target has made.
@@ -1560,6 +1674,7 @@ function runAiAbilities() {
 // Decides how an AI uses its night ability. Returns { target }, or null to
 // save it for later.
 function chooseAbilityUse(ai) {
+  if (isPossessedMode()) return choosePossessedAbilityUse(ai);
   // Anyone who might have the Mirror is left alone.
   const others = alivePlayers().filter(player =>
     player.id !== ai.id && !believesAbility(ai, player, "mirror"));
@@ -1651,19 +1766,19 @@ function applyVoteFeelings(votes) {
   }
 }
 
-// Did this talk tell the listener that the speaker has a certain card?
-// Showing a forged card counts as well as saying it.
-function isClaimOf(talk, card) {
+// Did the speaker falsely say they had this card? Showing a forged one counts too.
+// If it was true when they said it, and they've been swapped since, it's no lie.
+function isLieAbout(talk, card) {
   const outcome = talk.outcome;
   const isClaim = outcome.type === "claim" || outcome.forged === true;
-  return isClaim && outcome.card === card && !talk.isStale;
+  return isClaim && outcome.card === card && !talk.wasTrue && !talk.isStale;
 }
 
 // Finds every other living player who has claimed the card this player turned
 // out to have. They've all been caught out.
 function findLiars(holder) {
   return alivePlayers().filter(player => player.id !== holder.id &&
-    game.talks.some(talk => talk.speakerId === player.id && isClaimOf(talk, holder.card)));
+    game.talks.some(talk => talk.speakerId === player.id && isLieAbout(talk, holder.card)));
 }
 
 // Did this player lie about their card to get something out of the listener?
@@ -1679,7 +1794,7 @@ function punishLiars(liars, card) {
     for (const other of alivePlayers()) {
       if (other.id === liar.id) continue;
       const wasTold = game.talks.some(talk => talk.speakerId === liar.id &&
-        talk.listenerId === other.id && isClaimOf(talk, card));
+        talk.listenerId === other.id && isLieAbout(talk, card));
       if (!wasTold) continue;
       changeRelationship(other.id, liar.id, RELATIONSHIP.exposedByFlip);
       if (hasLiedInDeal(liar.id, other.id)) changeRelationship(other.id, liar.id, RELATIONSHIP.liedInDeal);
@@ -1850,6 +1965,8 @@ function finishNight(takenId) {
   // Second votes count too, unless it was the same person again.
   const allVotes = [...night.votes, ...night.revotes.filter(again => !night.votes.some(
     vote => vote.voterId === again.voterId && vote.targetId === again.targetId))];
+  game.nights.push({ day: game.day, votes: allVotes, takenId: takenId, wasRed: taken.isPossessed });
+  night.lastWord = playLastWord(taken, allVotes);
   applyVoteFeelings(allVotes);
   settlePromises(allVotes);
   settlePacts(allVotes);
@@ -1908,7 +2025,10 @@ function planReading(votes, savedIds) {
   const counts = countVotes(votes);
   const standing = Object.keys(counts).map(Number).filter(id => !savedIds.includes(id));
   const topIds = findMostVoted(Object.fromEntries(standing.map(id => [id, counts[id]])));
-  const unread = { ...counts };
+  // Votes thrown out by a Shield are read first, so nobody knows what's left.
+  const voidIds = Object.keys(counts).map(Number).filter(id => savedIds.includes(id))
+    .flatMap(id => Array(counts[id]).fill(id));
+  const unread = Object.fromEntries(standing.map(id => [id, counts[id]]));
   // Who the last vote is for: whoever has the most, or one of them if it's a tie.
   const lastId = topIds.length > 0 ? pickRandom(topIds) : null;
   if (lastId !== null) unread[lastId]--;
@@ -1924,6 +2044,7 @@ function planReading(votes, savedIds) {
     unread[next]--;
   }
   if (lastId !== null) ballots.push(lastId);
+  ballots = [...shuffle(voidIds), ...ballots];
 
   // Stop at the first moment when it's certain, with the deciding vote last.
   if (topIds.length === 1) {
@@ -1972,12 +2093,6 @@ function describeVoteCount(votes) {
     if (others === 1) parts.push(`Somebody${isYours ? " else" : ""}'s vote counted twice.`);
     if (others > 1) parts.push(`${others} ${isYours ? "other " : ""}people's votes counted twice.`);
   }
-  const thrownOut = votes === night.votes
-    ? Object.values(countVotes(votes.filter(vote => night.savedIds.includes(vote.targetId))))
-      .reduce((sum, count) => sum + count, 0) : 0;
-  if (thrownOut > 0) {
-    parts.push(`${thrownOut} ${thrownOut === 1 ? "doesn't" : "don't"} count, because of a Shield.`);
-  }
   if (game.silencedIds.length > 0) parts.push("Somebody was silenced and couldn't vote.");
   return parts.join(" ");
 }
@@ -2014,6 +2129,7 @@ function makeReading(kind, ballots, verdict) {
 function pickLastWords(taken, votes) {
   const traitor = votes.find(vote => vote.targetId === taken.id &&
     findPromiseToday(vote.voterId, taken.id));
+  if (isPossessedMode()) return fillLine(taken.isPossessed ? "lastWordsRed" : "lastWordsGood", {}, taken, false);
   if (!traitor) return fillLine("lastWords", {}, taken, false);
   const other = getPlayer(traitor.voterId);
   const name = other.isHuman ? (game.humanName || DEFAULT_NAME) : other.name;
@@ -2077,9 +2193,13 @@ function finishReading() {
 // Picks something to happen to you after a vote. You choose what to do about it.
 function startNightEvent() {
   const others = alivePlayers().filter(player => !player.isHuman);
+  // In Possessed mode you learn colours, not cards, and only if you're still good.
+  const isWrongKind = event => isPossessedMode() ? event.good.effect === "learnCard" ||
+    (event.good.effect === "learnColour" && getHuman().isPossessed) : false;
   const unseenCards = others.filter(player => getSeenCard(getHuman(), player) !== player.card);
   // Skip ones you've had, and ones about a card if there's none left to learn.
-  const options = NIGHT_EVENTS.filter(event => !game.eventsSeen.includes(event.text) &&
+  const all = isPossessedMode() ? [...NIGHT_EVENTS, ...POSSESSED_EVENTS] : NIGHT_EVENTS;
+  const options = all.filter(event => !isWrongKind(event) && !game.eventsSeen.includes(event.text) &&
     (event.good.effect !== "learnCard" || unseenCards.length > 0));
   if (options.length === 0) {
     startDay();
@@ -2112,6 +2232,9 @@ function chooseInTheDark(isBrave) {
 function applyNightEffect(effect, other) {
   const human = getHuman();
   if (effect === "learnCard") discoverCard(human, other);
+  if (effect === "learnColour") {
+    human.memory.colours[other.id] = { isRed: other.isPossessed, day: game.day - 1, isOwn: true };
+  }
   if (effect === "extraTalk") game.extraTalks = 1;
   if (effect === "loseTalk") game.extraTalks = -1;
   if (effect === "friend") changeBothWays(human.id, other.id, 2);
@@ -2121,33 +2244,42 @@ function applyNightEffect(effect, other) {
 // Fills in the names in a night event's text.
 function fillEventText(text) {
   const other = getPlayer(game.event.otherId);
-  const values = { taken: getPlayer(game.lastNight.takenId).name, other: other.name, card: other.card };
+  const values = { taken: getPlayer(game.lastNight.takenId).name, other: other.name, card: other.card,
+    colour: other.isPossessed ? "red" : "black" };
   for (const key of Object.keys(values)) text = text.replaceAll("{" + key + "}", values[key]);
   return text;
 }
 
 // Plays out the rest of the game at once, for when you're out.
 function skipToTheEnd() {
-  while (alivePlayers().length > SETTINGS.finalists) {
+  runPossession();
+  while (!isGameOver()) {
     game.day++;
     runDay();
     runAiAbilities();
     runNight(null);
+    runPossession();
   }
+  showEnd();
+}
+
+// Shows how it ended: the door, or who won in Possessed mode.
+function showEnd() {
   game.screen = "door";
   playSound("door");
   render();
 }
 
-// Moves on after a flip: to the door if two are left, otherwise the next day.
+// Moves on after a flip: to the end if it's over, otherwise the next day.
 function continueAfterFlip() {
-  if (alivePlayers().length <= SETTINGS.finalists) {
-    game.screen = "door";
-    playSound("door");
-    render();
-    return;
-  }
+  if (isGameOver()) showEnd();
+  else if (isPossessionDue()) startPossession();
+  else goToNextDay();
+}
 
+// Starts the next day, after something happens to you in the night. If you're
+// out, it goes straight to the next vote.
+function goToNextDay() {
   game.day++;
   if (getHuman().alive) {
     startNightEvent();
@@ -2188,7 +2320,7 @@ function getDoorResult() {
 // Your own game is put to one side and restored afterwards.
 function simulateGame(playerCount, showLog) {
   const savedGame = game;
-  game = newSetupState(playerCount);
+  game = newSetupState(playerCount, savedGame.mode);
   dealPlayers(false);
   revealReactions();
 
@@ -2196,27 +2328,30 @@ function simulateGame(playerCount, showLog) {
     console.log(`--- AI-only game, ${playerCount} players ---`);
     console.table(game.players.map(player => (
       { name: player.name, card: player.card, personality: player.personality,
-        reaction: player.reaction, ability: player.ability })));
+        reaction: player.reaction, ability: player.ability, possessed: player.isPossessed })));
   }
 
-  while (alivePlayers().length > SETTINGS.finalists) {
+  while (!isGameOver()) {
     runDay();
     if (showLog) logDay();
     runAiAbilities();
     runNight(null);
     if (showLog) logNight();
+    runPossession();
     game.day++;
   }
+  const winner = isPossessedMode() ? getWinningSide() : null;
 
   const door = getDoorResult();
-  if (showLog) {
+  if (showLog && winner) console.log(`The ${winner} side won.`);
+  if (showLog && !winner) {
     const names = door.finalists.map(player =>
       `${player.name} (${player.card}${getKeyBonus(player) ? " + spare key" : ""})`).join(" and ");
     console.log(`Door: ${names}. Total ${door.total}, needed ${door.target}. ` +
       (door.opened ? "It opened." : "It stayed shut."));
   }
 
-  const result = { door: door, players: game.players };
+  const result = { door: door, players: game.players, winner: winner };
   game = savedGame;
   return result;
 }
@@ -2253,6 +2388,7 @@ function describeOutcome(talk) {
   if (outcome.type === "good") return "good talk";
   if (outcome.type === "alliance") return "teams up";
   if (outcome.type === "noAlliance") return "won't team up";
+  if (outcome.type === "usedAbility") return "says they've used their ability";
   if (outcome.type === "gift") return "gives away their ability";
   if (outcome.type === "wontSay") return "refuses to say what card they have";
   if (outcome.type === "plan") return `plans to vote for ${getPlayer(outcome.targetId).name}`;
@@ -2297,12 +2433,14 @@ function logNight() {
 // Plays many AI-only games and prints the overall numbers.
 function simulateMany(playerCount) {
   let doorsOpened = 0;
+  let goodWins = 0;
   const finalistCards = [];
   const stats = {};   // for each personality: how many played, how many made it
 
   for (let i = 0; i < SIMULATION_GAMES; i++) {
     const result = simulateGame(playerCount, false);
     if (result.door.opened) doorsOpened++;
+    if (result.winner === "good") goodWins++;
     for (const player of result.players) {
       if (!stats[player.personality]) stats[player.personality] = { played: 0, reachedDoor: 0 };
       stats[player.personality].played++;
@@ -2317,7 +2455,8 @@ function simulateMany(playerCount) {
     row.percent = Math.round(100 * row.reachedDoor / row.played);
   }
   console.log(`--- ${SIMULATION_GAMES} AI-only games, ${playerCount} players ---`);
-  console.log(`Door opened: ${Math.round(100 * doorsOpened / SIMULATION_GAMES)}%`);
+  if (isPossessedMode()) console.log(`The good side won: ${Math.round(100 * goodWins / SIMULATION_GAMES)}%`);
+  else console.log(`Door opened: ${Math.round(100 * doorsOpened / SIMULATION_GAMES)}%`);
   console.log(`Average finalist card: ${average(finalistCards).toFixed(1)}`);
   console.table(stats);
 }
@@ -2389,7 +2528,7 @@ function render() {
   const gone = game.players.filter(player => !player.alive).length;
   const fear = game.players.length > 0 ? gone / (game.players.length - SETTINGS.finalists) : 0;
   document.body.style.setProperty("--fear", fear);
-  document.body.classList.toggle("is-dark", ["plays", "vote", "shield", "revote", "reading", "dark"].includes(game.screen));
+  document.body.classList.toggle("is-dark", ["plays", "vote", "shield", "revote", "reading", "dark", "possess"].includes(game.screen));
   setDread(fear);
 
   for (const screen of document.querySelectorAll(".screen")) {
@@ -2400,7 +2539,7 @@ function render() {
   renderHeader();
 
   const container = document.getElementById("screen-" + game.screen);
-  if (game.screen === "setup") renderSetup(container);
+  if (game.screen === "setup") renderHome(container);
   if (game.screen === "reaction") renderReaction(container);
   if (game.screen === "reveal") renderReveal(container);
   if (game.screen === "day") renderDay(container);
@@ -2413,7 +2552,9 @@ function render() {
   if (game.screen === "dark") renderDark(container);
   if (game.screen === "revote") renderRevote(container);
   if (game.screen === "flip") renderFlip(container);
-  if (game.screen === "door") renderDoor(container);
+  if (game.screen === "possess") renderPossess(container);
+  if (game.screen === "door" && isPossessedMode()) renderPossessedEnd(container);
+  else if (game.screen === "door") renderDoor(container);
 
   if (game.screen !== lastScreenDrawn) {
     container.classList.add("fade-in");
@@ -2434,7 +2575,7 @@ function renderHeader() {
   if (game.screen === "setup" || game.screen === "reaction") return;
 
   const isDay = ["reveal", "day", "evening"].includes(game.screen);
-  const isDark = game.screen === "dark";
+  const isDark = ["dark", "possess"].includes(game.screen);
   const isFlip = isDark || ["flip", "door"].includes(game.screen);
   // While the votes are being read, nobody has officially gone yet.
   const isBeforeReading = game.screen === "plays" && game.plays.next === "reading";
@@ -2442,16 +2583,20 @@ function renderHeader() {
   const isSecret = (isBeforeReading || isReading) && game.lastNight.takenId !== null;
   const remaining = alivePlayers().length + (isSecret ? 1 : 0);
   // The night event comes after the day has moved on, but it's still that night.
-  const day = isDark ? game.day - 1 : game.day;
+  const day = game.screen === "dark" ? game.day - 1 : game.day;
   header.append(makeElement("span",
     `${isDay ? "Day" : "Night"} ${day} · ${remaining} remain`, "when"));
-  header.append(makeElement("span", `Door opens at ${getDoorTarget()}`, "door-number"));
+  if (!isPossessedMode()) {
+    header.append(makeElement("span", `Door opens at ${getDoorTarget()}`, "door-number"));
+  } else if (isDay) {
+    header.append(makeElement("span", describeNextPossession(), "door-number blood"));
+  }
 
   const phases = makeElement("div", "", "phases");
   phases.append(
     makeElement("span", "Day", isDay ? "current" : ""),
     makeElement("span", "Vote", !isDay && !isFlip ? "current" : ""),
-    makeElement("span", { door: "Door", dark: "Dark" }[game.screen] || "Flip", isFlip ? "current" : ""));
+    makeElement("span", { door: isPossessedMode() ? "The end" : "Door", dark: "Dark", possess: "Dark" }[game.screen] || "Flip", isFlip ? "current" : ""));
   header.append(phases);
 }
 
@@ -2495,10 +2640,13 @@ function makePortraits(onClick) {
 // The word under a portrait. Returns its text and a CSS class.
 function getStatus(player, isOpen) {
   const human = getHuman();
+  if (showsRed(player) && !player.isHuman) {
+    return { text: player.alive ? "possessed" : `taken · ${player.card}`, className: "blood" };
+  }
   if (player.isHuman) {
     // Once you're out you see your real card; until then, what you think it is.
     return player.alive
-      ? { text: `holding ${player.knownCard}`, className: "gold" }
+      ? { text: `holding ${player.knownCard}`, className: player.isPossessed ? "blood" : "gold" }
       : { text: `taken · ${player.card}`, className: "bad" };
   }
   if (!player.alive) return { text: `taken · ${player.card}`, className: "bad" };
@@ -2599,9 +2747,14 @@ function describeWhatINeed() {
 function renderMyHand(container) {
   const human = getHuman();
   const hand = addBox(container, "hand");
-  hand.append(makeCard(human.knownCard));
+  hand.append(makeCard(human.knownCard, human.isPossessed ? "red" : ""));
   const words = addBox(hand, "");
   words.append(makeElement("h3", "Your card"));
+  if (isPossessedMode()) {
+    renderMySide(words);
+    renderMyAbility(container);
+    return;
+  }
   const comments = {
     low: "Low, and it shows. From night 2, everyone can see you're nervous.",
     middle: "In the middle. You'll need the right partner.",
@@ -2613,39 +2766,7 @@ function renderMyHand(container) {
   renderMyAbility(container);
 }
 
-// --- Setup and reactions ---
-
-// Setup screen: choose how many players, then deal.
-function renderSetup(container) {
-  const panel = addBox(container, "panel centred");
-  panel.append(makeElement("p", INTRO, "quote"));
-  panel.append(makeElement("h2", "How many are locked in?"));
-
-  const choices = addBox(panel, "row");
-  for (let n = SETTINGS.minPlayers; n <= SETTINGS.maxPlayers; n++) {
-    const className = n === game.playerCount ? "selected" : "";
-    choices.append(makeButton(String(n), () => choosePlayerCount(n), className));
-  }
-
-  const range = DECKS[game.playerCount];
-  panel.append(makeElement("p",
-    `You and ${game.playerCount - 1} others, each with one secret card from ${range.lowest} to ` +
-    `${range.highest}. Every night, someone is voted out. The last two add their cards ` +
-    `together, and the door only opens at ${getDoorTarget()} or more.`));
-
-  // Your name is optional.
-  const label = makeElement("label", "Your name (optional): ");
-  const nameBox = makeElement("input");
-  nameBox.id = "name-box";
-  nameBox.maxLength = 16;
-  nameBox.value = game.humanName;
-  nameBox.addEventListener("input", () => setHumanName(nameBox.value));
-  label.append(nameBox);
-  const row = addBox(panel, "row");
-  row.append(label);
-
-  panel.append(makeButton("Turn over your card", startGame, "main-button"));
-}
+// --- Reactions (the home screen is in home.js) ---
 
 // Reaction screen: see your card and react, then see how everyone reacted.
 function renderReaction(container) {
@@ -2659,7 +2780,7 @@ function renderReaction(container) {
     const row = addBox(panel, "choices");
     for (const key of Object.keys(REACTIONS)) {
       const button = makeButton(REACTIONS[key].label, () => chooseReaction(key), "reaction");
-      button.append(makeElement("small", REACTIONS[key].hint));
+      button.append(makeElement("small", isPossessedMode() ? POSSESSED_HINTS[key] : REACTIONS[key].hint));
       row.append(button);
     }
     return;
@@ -2757,12 +2878,21 @@ function renderDay(container) {
     main.append(makeElement("p", `Someone in this room will be taken tonight. You have ` +
       `${game.talksLeft} conversations to make sure it isn't you.`));
     if (game.morningNote) main.append(makeElement("p", game.morningNote, "warning"));
+    main.append(makeElement("p", describeWhoIsWary(), "muted"));
     main.append(makeElement("p", "Click someone to talk to them.", "quote"));
   }
 
   renderVisits(addBox(left, "panel"));
   renderStatusLine(left);
   renderSidebar(sidebar, game.approach ? [] : [["End the day", endDay]]);
+}
+
+// Says who doesn't trust you, at the start of the day.
+function describeWhoIsWary() {
+  const wary = alivePlayers().filter(player => !player.isHuman &&
+    getRelationship(player.id, getHuman().id) < 0).map(player => player.id);
+  if (wary.length === 0) return "Nobody seems wary of you.";
+  return `${joinNames(wary)} ${wary.length === 1 ? "is" : "are"} wary of you.`;
 }
 
 // The line at the bottom: what you have left today, and who went last.
@@ -2812,6 +2942,7 @@ function renderEvening(container) {
 
   for (const text of game.scandals) main.append(makeElement("p", text, "warning"));
   for (const request of game.joinRequests) renderRequest(main, request);
+  if (isPossessedMode()) renderAccuse(main);
 
   main.append(makeElement("h3", "Who talked to whom"));
   const pairs = getTalkPairs().filter(pair => pair.idA !== getHuman().id);   // you were there for yours
@@ -2858,7 +2989,7 @@ function getMyClaims() {
     .filter(talk => talk.speakerId === getHuman().id && !talk.isStale &&
                     (talk.outcome.type === "claim" || talk.outcome.forged) &&
                     getPlayer(talk.listenerId).alive)
-    .map(talk => ({ toId: talk.listenerId, card: talk.outcome.card }));
+    .map(talk => ({ toId: talk.listenerId, card: talk.outcome.card, wasTrue: talk.wasTrue }));
 }
 
 // Turns a list of player ids into "Mark, Ruth and Sam", without repeats.
@@ -2899,6 +3030,14 @@ function getWarnings() {
     warnings.push(`You've claimed ${parts.join(", and ")}.`);
   }
 
+  // People who won't believe a word you say.
+  const hostile = alivePlayers().filter(player => !player.isHuman &&
+    getRelationship(player.id, human.id) <= TALKS.distrustFrom).map(player => player.id);
+  if (hostile.length > 0) {
+    warnings.push(`${joinNames(hostile)} ${hostile.length === 1 ? "is" : "are"} very wary of you, ` +
+      "and won't believe what you say about your card.");
+  }
+
   // People you've been told are after you tonight.
   const threats = getTalksToday().filter(talk => talk.listenerId === human.id &&
     (talk.outcome.isHelp || talk.outcome.answer === "troubleWarned") &&
@@ -2913,7 +3052,8 @@ function getWarnings() {
     getPlayer(claim.aboutId).alive && !isFlipped(claim.card));
 
   // Your lie matches a card that someone else has, or says they have.
-  for (const card of myNumbers.filter(card => card !== human.knownCard)) {
+  const myLies = [...new Set(myClaims.filter(claim => !claim.wasTrue).map(claim => claim.card))];
+  for (const card of myLies.filter(card => card !== human.knownCard)) {
     const holder = alivePlayers().find(player =>
       player.id !== human.id && getSeenCard(human, player) === card);
     const rivals = heard.filter(claim => claim.card === card).map(claim => claim.aboutId);
@@ -2936,6 +3076,7 @@ function getWarnings() {
     }
   }
   for (const card of getPossibleCards(human)) {
+    if (human.isPossessed) break;   // you know exactly who is lying
     const claimers = [...new Set(heard.filter(claim => claim.card === card)
       .map(claim => claim.aboutId))];
     if (claimers.length > 1) {
@@ -2978,6 +3119,10 @@ function renderKnowledge(container) {
     // The third line: their ability, if they've told you about one.
     const ability = describeTheirAbility(player);
     if (ability) box.append(makeElement("div", ability, "muted small"));
+
+    // And in Possessed mode, anything you've found out about them.
+    const findings = isPossessedMode() ? describeFindings(player) : null;
+    if (findings) box.append(makeElement("div", findings.text, `${findings.className} small`));
   }
 
   // Tonight's promises that you know about, including your own.
@@ -3039,6 +3184,9 @@ function describeWhatTheyThink(player) {
   const shownCard = getCardIShowed(player.id);
   if (shownCard !== null) {
     return shownCard === getHuman().knownCard ? " · has seen your card" : ` · saw your old ${shownCard}`;
+  }
+  if (getSeenCard(player, getHuman()) === getHuman().card && game.swappedWith.includes(player.id)) {
+    return " · you swapped, so they know your card";
   }
   const told = getMyClaims().filter(claim => claim.toId === player.id).map(claim => claim.card);
   return told.length > 0 ? ` · you told them ${[...new Set(told)].join(", ")}` : "";
@@ -3113,6 +3261,9 @@ function renderNight(container) {
     ? "Click someone to use it on them, or keep it for another night. You only get to use it once."
     : "Use it now, or keep it for another night. You only get to use it once."));
 
+  if (ability.canPickSelf) {
+    addBox(main, "row").append(makeButton("Use it on yourself", () => decideMyAbility(true, getHuman().id)));
+  }
   const save = ["Save it for later", () => decideMyAbility(false, null)];
   const use = [`Use ${ability.label}`, () => decideMyAbility(true, null)];
   renderSidebar(sidebar, ability.needsTarget ? [save] : [use, save]);
@@ -3265,12 +3416,23 @@ function renderFlip(container) {
   const side = addBox(columns, "sidebar");
 
   const hand = addBox(main, "hand");
-  hand.append(makeCard(taken.card, "large turning"));
+  hand.append(makeCard(taken.card, `large turning${taken.isPossessed ? " red" : ""}`));
   const words = addBox(hand, "");
   words.append(makeElement("h2", taken.isHuman ? "You were taken" : `${taken.name} was taken`));
   words.append(makeElement("p",
     `${taken.isHuman ? "Your" : "Their"} card was the ${taken.card}. ` + (taken.isHuman
       ? `Your ability was ${ABILITIES[taken.ability].label}.` : "Nobody finds out what their ability was.")));
+  if (isPossessedMode()) {
+    const who = taken.isHuman ? "You were" : "They were";
+    words.append(makeElement("p", !taken.isPossessed ? `The number is black. ${who} never possessed.`
+      : `The number is red. ${who} possessed${taken.turnedOn !== null ? `, since night ${taken.turnedOn}` : " from the start"}.`,
+      taken.isPossessed ? "blood" : ""));
+  }
+  if (night.lastWord) {
+    const about = getPlayer(night.lastWord.targetId);
+    words.append(makeElement("p", `${taken.name} had the Last word. ${taken.isHuman ? "You" : "They"} voted for ` +
+      `${about.isHuman ? "you" : about.name}, and everyone sees the colour of that number: ${night.lastWord.isRed ? "red" : "black"}.`, "gold"));
+  }
   if (taken.isHuman && human.knownCard !== human.card) {
     words.append(makeElement("p",
       `Someone swapped your card tonight. You thought you had the ${human.knownCard}.`, "warning"));
@@ -3327,8 +3489,8 @@ function renderFlip(container) {
     votes.append(makeList(night.revotes.map(describeVote)));
   }
 
-  if (alivePlayers().length <= SETTINGS.finalists) {
-    side.append(makeButton("Go to the door", continueAfterFlip, "main-button"));
+  if (isGameOver()) {
+    side.append(makeButton(isPossessedMode() ? "See how it ends" : "Go to the door", continueAfterFlip, "main-button"));
   } else if (human.alive) {
     side.append(makeButton("Try to sleep", continueAfterFlip, "main-button"));
   } else {
@@ -3401,10 +3563,11 @@ function renderDebug() {
 
   panel.append(makeElement("h3", "Players"));
   panel.append(makeTable(
-    ["Name", "Card", "Ability", "Personality", "Tell", "Reaction", "Allies"],
+    ["Name", "Card", "Possessed", "Ability", "Personality", "Tell", "Reaction", "Allies"],
     game.players.map(player => [
       player.name + (player.alive ? "" : " (out)"),
       player.card,
+      player.isPossessed ? "yes" : "-",
       ABILITIES[player.ability].label + (player.abilityUsed ? " (used)" : ""),
       player.personality || "-",
       player.tell ? TELLS[player.tell].label : "-",
@@ -3460,7 +3623,7 @@ function renderDebugScores(panel) {
   panel.append(makeElement("h3", "The real alliances"));
   panel.append(makeList(game.alliances.map(alliance =>
     `${alliance.name}: ${joinNames(alliance.memberIds)}`)));
-  panel.append(makeElement("h3", "Vote scores: total (weakness / dislike / threat / allies / pact / alliance)"));
+  panel.append(makeElement("h3", "Vote scores: total (weakness / suspicion / dislike / threat / allies / pact / alliance)"));
   panel.append(makeTable(
     ["Voter", ...targets.map(player => player.name)],
     rows.map(row => [
@@ -3468,7 +3631,7 @@ function renderDebugScores(panel) {
       ...targets.map(target => {
         const score = row.scores.find(score => score.targetId === target.id);
         return score
-          ? `${score.total} (${score.weakness}/${score.dislike}/${score.threat}/${score.allies}/${score.pact}/${score.alliance})`
+          ? `${round(score.total)} (${round(score.weakness)}/${round(score.suspicion)}/${round(score.dislike)}/${score.threat}/${score.allies}/${score.pact}/${score.alliance})`
           : "-";   // itself, or a friend it refuses to vote for
       })
     ]),

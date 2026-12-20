@@ -20,6 +20,8 @@
   --yours: #7fb3c9;         /* your own alliance */
   --rust: #d9876a;
   --rust-panel: #241311;
+  --blood: #e0604f;         /* the possessed, on the dark background */
+  --blood-ink: #a81c14;     /* and on a cream card */
   --cream: #e9dfcc;
 
   --display: "Clear digits", "IM Fell English", Georgia, serif;
@@ -396,6 +398,12 @@ button small.risky { color: var(--rust); }
   font-size: 92px;
 }
 
+/* Possessed mode: red numbers, and anything about the possessed. */
+.card.red { color: var(--blood-ink); }
+.stage > .card { margin: 18px auto; }
+.blood, .player .status.blood { color: var(--blood); }
+#header .door-number.blood { color: var(--blood); }
+
 /* A card with words beside it. */
 .hand {
   display: flex;
@@ -764,6 +772,51 @@ th, td {
   font-weight: bold;
 }
 
+/* ---------- Home screen ---------- */
+
+.home-intro { max-width: 900px; margin: 4px 0 20px; }
+
+.modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.mode { padding: 18px 24px; background: var(--panel); }
+.mode .mode-name { display: block; font-family: var(--display); font-size: 34px; line-height: 1.2; }
+.mode.selected { background: var(--panel-lit); }
+.mode.selected small { color: var(--text); }
+.mode.possessed.selected { border-color: var(--blood); color: var(--blood); }
+
+.steps { margin: 12px 0 0; padding-left: 22px; }
+.steps li { margin: 10px 0; padding-left: 6px; }
+.steps li::marker { color: var(--gold); font-family: var(--typewriter); }
+
+.start .row { gap: 8px; }
+.name-label { display: block; margin: 14px 0; color: var(--muted); font-size: 13px; }
+.name-label input { display: block; width: 100%; margin-top: 4px; font-size: 15px; }
+
+.ability-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 6px 28px;
+}
+.ability-item { padding: 10px 0; border-top: 1px solid var(--line); }
+.ability-item .ability-name { color: var(--gold); font-family: var(--display); font-size: 22px; }
+.ability-item p { margin: 2px 0 0; }
+
+/* Everyone's card, when a game of Possessed ends. */
+.end-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 16px;
+  margin: 14px 0 22px;
+  text-align: center;
+}
+.end-cards .card { width: 58px; height: 82px; margin: 0 auto 8px; font-size: 38px; }
+.end-cards .gone .card { opacity: 0.5; }
+
 /* ---------- Small screens ---------- */
 
 @media (max-width: 820px) {
@@ -772,6 +825,7 @@ th, td {
   .columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .panel { padding: 16px; }
   .phases { margin-left: 0; }
+  .start { order: -1; }   /* so you don't have to scroll to start a game */
   .portraits { grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .player { padding: 8px 4px; font-size: 13px; }
   .player .status { font-size: 11px; }

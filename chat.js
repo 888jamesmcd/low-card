@@ -111,6 +111,7 @@ function pickWant(ai) {
   if (Math.random() >= CHAT.wantChance) return null;
 
   const options = [];
+  if (arePartners(ai, human)) return null;   // you're on the same side already
   if (getMyCardFor(ai) === null) options.push({ type: "card" });
   if (!findPromiseToday(human.id, ai.id)) options.push({ type: "promise" });
   // They ask you to help with whoever they really mean to vote for.
@@ -166,6 +167,8 @@ function doInChat(action) {
   addMessage(chat, "you", pickYourLine(action));
   addMessage(chat, "them", carryOut(ai, action));
   addTrustNote(chat, ai, trustBefore);
+  const wariness = describeWariness(ai, action);
+  if (wariness) addMessage(chat, "note", wariness);
   for (const text of game.web.news) addMessage(chat, "note", text);
   game.web.news = [];
   game.openMenu = null;
@@ -189,6 +192,14 @@ function addTrustNote(chat, ai, trustBefore) {
   if (change === 0) return;
   addMessage(chat, "note",
     `${ai.name} trusts you ${change > 0 ? "more" : "less"} (${formatScore(change)}).`);
+}
+
+// Explains why they don't believe the card you've told them, if it's because they
+// don't trust you. Returns null if it isn't.
+function describeWariness(ai, action) {
+  const isTooWary = getRelationship(ai.id, getHuman().id) <= TALKS.distrustFrom;
+  if (action.type !== "claim" || !isTooWary) return null;
+  return `${ai.name} is too wary of you to believe any number. Win back some trust first.`;
 }
 
 // Carries out an action by the game's rules. Returns what they say back.
@@ -234,11 +245,13 @@ function carryOut(ai, action) {
     case "joinAlliance":
     case "bringAlliance":
     case "startAlliance": return answerAlliance(ai, action, theyDo);
+    case "tellUsedAbility": return youDo({ type: "usedAbility", ability: human.ability });
     case "giveAbility": return youDo({ type: "gift", ability: human.ability });
     case "shareAbility": return youDo({ type: "abilityClaim", ability: action.ability });
     case "askCard": {
       // People who are unsure about you want something back.
       const trust = getRelationship(ai.id, human.id);
+      if (arePartners(ai, human)) return theyDo({ type: "claim", card: chooseClaim(ai, human) });
       if (getMyCardFor(ai) === null && getMood(trust) === "neutral") return demandCard(ai, { kind: "card" });
       return theyDo(answerCard(ai));
     }
@@ -251,10 +264,11 @@ function carryOut(ai, action) {
       return theyDo(answer);
     }
     case "trouble": return theyDo(answerTrouble(ai));
+    case "askSuspect": return answerSuspect(ai);
     case "askPlan": return theyDo(answerPlan(ai));
     case "askVote": {
       const target = getPlayer(action.targetId);
-      const wouldTrade = getMyCardFor(ai) === null && couldConsider(ai, target) &&
+      const wouldTrade = !arePartners(ai, human) && getMyCardFor(ai) === null && couldConsider(ai, target) &&
         getRelationship(ai.id, human.id) < CHAT.freeVoteFrom;
       if (wouldTrade) return demandCard(ai, { kind: "vote", targetId: target.id });
       if (agreesToVote(ai, target) || (couldConsider(ai, target) && isConvinced(ai))) {
@@ -262,9 +276,13 @@ function carryOut(ai, action) {
         if (chat.want && chat.want.type === "vote" && chat.want.targetId !== target.id) chat.want = null;
         return theyDo({ type: "pact", targetId: target.id });
       }
-      const isProtecting = isProtective(ai, target);
+      // If they might vote for them anyway, they don't pretend otherwise.
+      const isPlanned = pickAiVote(ai).targetId === target.id;
+      const isProtecting = isProtective(ai, target) && !isPlanned;
+      const isThinking = !isProtecting && (isPlanned || isFondOf(ai, target)) &&
+        getRelationship(ai.id, human.id) >= 0;
       if (isProtecting) noticeLoyalty(ai.id, target.id);
-      return theyDo({ type: "noPact", targetId: target.id, isProtecting: isProtecting });
+      return theyDo({ type: "noPact", targetId: target.id, isProtecting: isProtecting, isThinking: isThinking });
     }
     case "tellCard":
     case "tellGroup":
@@ -323,15 +341,17 @@ function trustsMyCard(ai) {
   return card !== null && (getSeenCard(ai, getHuman()) !== null || believesClaim(ai, getHuman().id, card));
 }
 
-// Are they sure that your card is worth having on their side?
+// Are they sure that your card is worth having on their side? In Possessed mode,
+// it's whether they think you're one of the good ones.
 function isConvinced(ai) {
+  if (isPossessedMode()) return trustsMyCard(ai) && getSuspicion(ai, getHuman()) < SUSPICION.strongFrom;
   return trustsMyCard(ai) && getCardThird(getMyCardFor(ai)) !== "low";
 }
 
 // Might this AI vote for someone, if you give them a good enough reason?
 function couldConsider(ai, target) {
   return getRelationship(ai.id, getHuman().id) >= 0 && !isProtective(ai, target) &&
-    getVoteTargets(ai).includes(target);
+    !isFondOf(ai, target) && getVoteTargets(ai).includes(target);
 }
 
 // They'll only go on if you tell them your card first. demand says what it's for:
@@ -376,6 +396,8 @@ function answerDemand(answer) {
     addMessage(chat, "them", settleDemand(ai, demand));
   }
   addTrustNote(chat, ai, trustBefore);
+  const wariness = describeWariness(ai, answer);
+  if (wariness) addMessage(chat, "note", wariness);
   for (const text of game.web.news) addMessage(chat, "note", text);
   game.web.news = [];
   render();
@@ -409,6 +431,7 @@ function settleDemand(ai, demand) {
 function pickApproach(justTalkedToId) {
   if (game.approachedBy.length >= CHAT.approachesPerDay || Math.random() >= CHAT.approachChance) return null;
   const options = alivePlayers().filter(player => !player.isHuman && player.id !== justTalkedToId &&
+    !arePartners(player, getHuman()) &&
     !game.approachedBy.includes(player.id) && getMyCardFor(player) === null);
   if (options.length === 0) return null;
   const ai = pickRandom(options);
@@ -435,6 +458,8 @@ function answerApproach(answer) {
   if (change !== 0) {
     approach.trustNote = `${ai.name} trusts you ${change > 0 ? "more" : "less"} (${formatScore(change)}).`;
   }
+  const wariness = describeWariness(ai, answer);
+  if (wariness) approach.trustNote = `${approach.trustNote} ${wariness}`.trim();
   render();
 }
 
@@ -493,7 +518,7 @@ function answerCard(ai) {
   const trust = getRelationship(ai.id, getHuman().id);
   const claim = chooseClaim(ai, getHuman());
   // Nobody admits to a bad card unless they like you.
-  const isSensitive = claim === ai.card && getCardThird(ai.card) === "low" && trust < TALKS.likedFrom;
+  const isSensitive = !isPossessedMode() && claim === ai.card && getCardThird(ai.card) === "low" && trust < TALKS.likedFrom;
   if (isSensitive || Math.random() < TALKS.refuseCardChance[getMood(trust)]) {
     return { type: "refused", isAboutCard: true };
   }
@@ -504,7 +529,8 @@ function answerCard(ai) {
 // truth. If not, they keep quiet, or make a claim that may be a bluff.
 function answerAbility(ai) {
   const human = getHuman();
-  if (getRelationship(ai.id, human.id) >= CHAT.abilityFrom || inSameAlliance(ai.id, human.id)) {
+  const hasSecret = ai.isPossessed && !arePartners(ai, human);   // they never give a straight answer
+  if (!hasSecret && getRelationship(ai.id, human.id) >= CHAT.abilityFrom || !hasSecret && inSameAlliance(ai.id, human.id)) {
     return { type: "abilityClaim", ability: ai.ability, isHonest: true, isUsed: ai.abilityUsed };
   }
   // They stick to what they've told you before.
@@ -572,6 +598,11 @@ function tellAbout(ai, other, theyDo) {
   if (getRelationship(ai.id, getHuman().id) < TALKS.gossipFrom) return theyDo({ type: "refused" });
   const chat = game.chats[ai.id];
   const key = "about" + other.id;
+  const view = chat.done.includes(key) || Math.random() < SUSPICION_TALK ? getViewOf(ai, other) : null;
+  if (view) {
+    chat.done.push(key);
+    return view;
+  }
   if (chat.done.includes(key)) {
     const reason = findReason(ai, other);
     // Saying who they're with gives an alliance away.
@@ -630,6 +661,7 @@ function tellAllies(ai, theyDo) {
 
 // Would this AI agree to vote for someone because you asked?
 function agreesToVote(ai, target) {
+  if (isPossessedMode()) return agreesToHunt(ai, target);
   const trust = getRelationship(ai.id, getHuman().id);
   if (trust < 0 || areAllied(ai.id, target.id) || inSameAlliance(ai.id, target.id)) return false;
   if (findPromiseToday(ai.id, target.id)) return false;
@@ -637,10 +669,17 @@ function agreesToVote(ai, target) {
   return trust - getRelationship(ai.id, target.id) >= CHAT.agreeFrom;
 }
 
-// Is this AI looking out for someone?
+// Is this AI looking out for someone? Only for an ally, a good friend, or someone
+// it has promised not to vote for.
 function isProtective(ai, other) {
-  return inSameAlliance(ai.id, other.id) || getRelationship(ai.id, other.id) > 0 ||
-    Boolean(findPromiseToday(ai.id, other.id));
+  if (hasGivenUpOn(ai, other)) return false;
+  return inSameAlliance(ai.id, other.id) || Boolean(findPromiseToday(ai.id, other.id)) ||
+    getRelationship(ai.id, other.id) >= RELATIONSHIP.allyLevel;
+}
+
+// Does this AI like someone, even if not enough to stick up for them?
+function isFondOf(ai, other) {
+  return getRelationship(ai.id, other.id) > 0;
 }
 
 // ---------------------------------------------------------------
@@ -705,6 +744,7 @@ function hearFromYou(ai, outcome) {
   if (info.kind === "tellPromise") learnPromise(ai, findPromiseToday(info.aboutId, info.withId));
   for (const id of getAccused(info).filter(id => believesYouOver(ai, id))) {
     changeRelationship(ai.id, id, RELATIONSHIP.suspicion);
+    if (isPossessedMode()) addDoubt(ai, id, SUSPICION.toldByYou);
   }
   // New information wins you some trust, but only once per conversation.
   const chat = game.chats[ai.id];
@@ -729,7 +769,8 @@ function rollMood(ai) {
 // Picks a reply to small talk, by how they feel about you.
 function pickTopicLine(ai, topic) {
   const mood = getMood(getRelationship(ai.id, getHuman().id));
-  let line = pickFreshLine(TOPIC_LINES[topic][mood]);
+  const lines = isPossessedMode() && topic === "escape" ? POSSESSED_ESCAPE : TOPIC_LINES[topic];
+  let line = pickFreshLine(lines[mood]);
   // Someone with a low card may give it away here (see TELLS).
   if (showsTell(ai, "good", false) && !TELLS[ai.tell].replace) line = addTell(line, "good", ai.tell);
   return fillGaps(line, { story: ai.past.story, target: getDoorTarget() }, ai);
@@ -767,7 +808,8 @@ function findReason(ai, other) {
   const votes = game.lastNight ? game.lastNight.votes : [];
   if (votes.some(vote => vote.voterId === other.id && vote.targetId === ai.id)) return "votedForMe";
   const seenCard = getSeenCard(ai, other);
-  if (seenCard !== null && getToldCards(ai, other.id).some(card => card !== seenCard)) return "liedToMe";
+  if (seenCard !== null && ai.memory.claims.some(claim => claim.aboutId === other.id &&
+    claim.fromId === other.id && claim.card !== seenCard && !claim.wasTrue)) return "liedToMe";
   const isYours = inSameAlliance(getHuman().id, other.id);   // don't insult your own side
   return getAlliance(other.id) && !isYours ? "otherSide" : "badFeeling";
 }
@@ -786,6 +828,12 @@ function renderTalkPanel(container) {
   heading.append(makeElement("h2", ai.name));
   heading.append(makeElement("span",
     `Trust: ${getTrustWord(trust)} ${formatScore(trust)} · ${describeWhatTheyClaim(ai)}`, "muted small"));
+  if (isPossessedMode()) {
+    const isPartner = arePartners(ai, getHuman());
+    container.append(makeElement("p", isPartner ? `${ai.name} is possessed, like you.`
+      : `${ai.name} ${getSuspicionWord(getSuspicion(ai, getHuman()))}.`,
+      isPartner || getSuspicion(ai, getHuman()) >= SUSPICION.strongFrom ? "blood small" : "small"));
+  }
   container.append(makeElement("p", `${ai.past.job} ${ai.past.fear}`, "muted small"));
 
   // What's been said today, newest at the bottom.
@@ -818,10 +866,13 @@ function renderAnswers(container, ai, onAnswer) {
     box.append(makeElement("p", title, "muted small"));
     return addBox(box, "row");
   };
-  addRow("Prove it:").append(makeButton(`Show them your ${human.card}`,
-    () => onAnswer({ type: "show", card: human.card })));
-  const say = addRow("Or say a number. If you lie to get something and it comes out, it costs you extra:");
-  for (const card of getDeck()) {
+  // In Possessed mode a card proves nothing, so you can only say a number.
+  if (!isPossessedMode()) {
+    addRow("Prove it:").append(makeButton(`Show them your ${human.card}`,
+      () => onAnswer({ type: "show", card: human.card })));
+  }
+  const say = addRow(`${isPossessedMode() ? "Say" : "Or say"} a number. If you lie to get something and it comes out, it costs you extra:`);
+  for (const card of getSayableCards()) {
     say.append(makeButton(String(card), () => onAnswer({ type: "claim", card: card }),
       card === human.knownCard ? "yours" : ""));
   }
@@ -888,7 +939,7 @@ function renderChoices(container, ai, chat) {
   const topics = Object.keys(YOUR_LINES.smallTalk);
   addChoice("Small talk", () => doInChat({ type: "smallTalk", topic: pickRandom(topics) }),
     chat.done.includes("smallTalk") ? "once per conversation" : null);
-  addMenu("Reveal a card", "share", null);
+  addMenu(isPossessedMode() ? "Say your number" : "Reveal a card", "share", null);
   addMenu("Share your ability", "ability", hasToldAbility(ai) && getHuman().abilityUsed ? "you've told them" : null);
   addMenu("Ask for their card", "askCard", null);
   addChoice("Ask for their ability", () => doInChat({ type: "askAbility" }),
@@ -904,8 +955,8 @@ function renderChoices(container, ai, chat) {
   if (game.openMenu) renderMenu(container, ai, chat);
 }
 
-// The two alliance buttons: joining theirs, if you know about it, and asking them
-// to team up with you.
+// The three alliance buttons: joining theirs, if you know about it, adding them to
+// yours, and starting a new one with just the two of you.
 function renderAllianceChoices(ai, chat, addChoice, addMenu) {
   const human = getHuman();
   const isFull = getAlliances(human.id).length >= ALLIANCES.maxEach ? "you're in enough already" : null;
@@ -915,21 +966,27 @@ function renderAllianceChoices(ai, chat, addChoice, addMenu) {
   const theirs = known.find(hasRoom);
   const whyNot = isTogether || isFull || (chat.done.includes("joinAlliance") ? "you've asked"
     : known.length === 0 ? "you don't know of one. Ask who they're with"
-    : !theirs ? `${known[0].name} is full` : null);
+    : !theirs ? `${known[0].name} have no room` : null);
   addChoice(theirs && !whyNot ? `Join ${theirs.name}` : "Join their alliance",
     () => doInChat({ type: "joinAlliance", allianceName: theirs.name }), whyNot);
 
   const hasAsked = ["alliance", "bringAlliance", "startAlliance"].some(type => chat.done.includes(type));
   const note = isTogether || (hasAsked ? "you've asked" : null);
-  // If you have an alliance already, choose between bringing them in and starting another.
-  if (getAlliances(human.id).length > 0) addMenu("Ask for an alliance", "alliance", note);
-  else addChoice("Ask for an alliance", () => doInChat({ type: "startAlliance" }), note);
+  const mine = getAlliances(human.id);
+  const open = getMyOpenAlliances();
+  const whyNotAdd = note || (mine.length === 0 ? "you aren't in one yet"
+    : open.length === 0 ? "there's no room for anyone else" : null);
+  // If you're in several with room, you choose which one.
+  if (open.length > 1) addMenu("Add to your alliance", "alliance", whyNotAdd);
+  else addChoice("Add to your alliance", () => doInChat({ type: "bringAlliance", allianceName: open[0].name }), whyNotAdd);
+  addChoice(mine.length > 0 ? "Start another alliance" : "Start an alliance",
+    () => doInChat({ type: "startAlliance" }), note || isFull);
 }
 
 // Have you told this AI about an ability already?
 function hasToldAbility(ai) {
   return game.talks.some(talk => talk.speakerId === getHuman().id && talk.listenerId === ai.id &&
-    ["abilityClaim", "gift"].includes(talk.outcome.type));
+    ["abilityClaim", "gift", "usedAbility"].includes(talk.outcome.type));
 }
 
 // The choices inside whichever list is open.
@@ -945,9 +1002,10 @@ function renderMenu(container, ai, chat) {
   if (game.openMenu === "share") {
     const show = makeButton(`Show them your ${human.knownCard}`, () => showCardInChat(human.card, false));
     show.disabled = getCardIShowed(ai.id) === human.card;
-    addRow("Prove it:").append(show);
-    const say = addRow("Or just say a number. It doesn't have to be true:");
-    for (const card of getDeck()) {
+    if (!isPossessedMode()) addRow("Prove it:").append(show);
+    const say = addRow(isPossessedMode() ? "Say a number. Nobody can prove theirs, so it only has to sound right:"
+      : "Or just say a number. It doesn't have to be true:");
+    for (const card of getSayableCards()) {
       say.append(makeButton(String(card), () => doInChat({ type: "claim", card: card }),
         card === human.knownCard ? "yours" : ""));
     }
@@ -971,8 +1029,14 @@ function renderMenu(container, ai, chat) {
         makeButton(`I have the ${label}`,
           () => doInChat({ type: "shareAbility", ability: human.ability }), "yours"));
     }
-    const bluffs = Object.keys(ABILITIES).filter(key => ABILITIES[key].claimable && key !== human.ability);
-    const row = addRow("Or bluff. People go easier on a Shield, but every evening they might see through you:");
+    if (human.abilityUsed && human.gaveAbilityTo === null) {
+      addRow("Tell them the truth. If they believe you, they'll trust you more:").append(
+        makeButton(`I had the ${label}, and I've used it`,
+          () => doInChat({ type: "tellUsedAbility", ability: human.ability }), "yours"));
+    }
+    const bluffs = getAbilityKeys().filter(key => ABILITIES[key].claimable && key !== human.ability);
+    const row = addRow(`Or bluff. ${isPossessedMode() ? "The possessed don't get a Lantern or Salt, so it makes you look good"
+      : "People go easier on a Shield"}, but every evening they might see through you:`);
     for (const key of bluffs) {
       row.append(makeButton(`I have the ${ABILITIES[key].label}`,
         () => doInChat({ type: "shareAbility", ability: key })));
@@ -985,25 +1049,26 @@ function renderMenu(container, ai, chat) {
       row.append(makeButton(`Join you in ${alliance.name}`,
         () => doInChat({ type: "bringAlliance", allianceName: alliance.name })));
     }
-    const start = makeButton("Start a new one, just the two of you", () => doInChat({ type: "startAlliance" }));
-    start.disabled = getAlliances(human.id).length >= ALLIANCES.maxEach;
-    start.append(makeElement("small", "you'd be in more than one at once"));
-    row.append(start);
   }
 
   if (game.openMenu === "askCard") {
-    const row = addRow("They can lie if you only ask. Seeing it is proof:");
+    const row = addRow(isPossessedMode() ? "They can lie. Compare it with what everyone else says:"
+      : "They can lie if you only ask. Seeing it is proof:");
     const tell = makeButton("What card do you have?", () => doInChat({ type: "askCard" }));
     tell.disabled = chat.done.includes("askCard");
     const see = makeButton("Show me your card", askToSeeCard);
     see.disabled = !canAskToSeeCard(ai);
     see.append(makeElement("small", game.moveUsed ? "used today"
       : `once a day, needs trust ${formatScore(TALKS.showCardFrom)}`));
-    row.append(tell, see);
+    row.append(tell);
+    if (!isPossessedMode()) row.append(see);
   }
 
   if (game.openMenu === "info") {
     const row = addRow("Ask them:");
+    if (isPossessedMode()) {
+      row.append(makeButton("Who do you suspect?", () => doInChat({ type: "askSuspect" })));
+    }
     row.append(makeButton("What have you heard?", () => doInChat({ type: "askGossip" })));
     row.append(makeButton("Who are you voting for?", () => doInChat({ type: "askPlan" })));
     row.append(makeButton("Who are you with?", () => doInChat({ type: "askAllies" })));
@@ -1040,8 +1105,9 @@ function renderTellMenu(ai, others, addRow) {
   const seenCard = getSeenCard(human, about);
   const heard = seenCard !== null ? [seenCard]
     : human.memory.claims.filter(claim => claim.aboutId === about.id).map(claim => claim.card);
-  const cards = addRow(`Say what card ${about.name} has. It doesn't have to be true:`);
-  for (const card of getDeck()) {
+  const cards = addRow(isPossessedMode() ? `Say what number ${about.name} gave you. It doesn't have to be true:`
+    : `Say what card ${about.name} has. It doesn't have to be true:`);
+  for (const card of getSayableCards()) {
     cards.append(makeButton(String(card),
       () => doInChat({ type: "tellCard", targetId: about.id, card: card }), heard.includes(card) ? "yours" : ""));
   }

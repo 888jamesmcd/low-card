@@ -55,6 +55,7 @@ function updateAlliances() {
   game.joinRequests = [];
   catchTwoTimers();
   removeUnhappyMembers();
+  removeSuspects();
   joinAlliances();
   pairUpLoners();
   joinAlliances();   // anyone left over may like one of the new ones
@@ -167,6 +168,20 @@ function removeUnhappyMembers() {
     }
   }
   // An alliance of one isn't an alliance.
+  game.alliances = game.alliances.filter(alliance => alliance.memberIds.length > 1);
+}
+
+// In Possessed mode, an alliance throws out anyone it's sure about.
+function removeSuspects() {
+  if (!isPossessedMode()) return;
+  for (const alliance of game.alliances) {
+    for (const id of [...alliance.memberIds]) {
+      const others = alliance.memberIds.filter(other => other !== id).map(getPlayer)
+        .filter(player => !player.isHuman);
+      const isOver = others.length > 0 && others.every(other => hasGivenUpOn(other, getPlayer(id)));
+      if (isOver) removeMember(alliance, id);
+    }
+  }
   game.alliances = game.alliances.filter(alliance => alliance.memberIds.length > 1);
 }
 
