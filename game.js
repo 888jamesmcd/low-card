@@ -269,7 +269,10 @@ function pickAiReaction(ai) {
   if (Math.random() < AI_REACTIONS.laughChance) return "laugh";
   const isTruthful = Math.random() < PERSONALITIES[ai.personality].honesty;
   const choices = isTruthful ? AI_REACTIONS.truthful : AI_REACTIONS.bluff;
-  return pickRandom(choices[getCardThird(ai.card)]);
+  // In Possessed mode the high cards are the bad news, so those reactions swap over.
+  const swapped = { low: "high", middle: "middle", high: "low" };
+  const third = getCardThird(ai.card);
+  return pickRandom(choices[isPossessedMode() ? swapped[third] : third]);
 }
 
 // Runs when you pick your reaction. Everyone reacts at the same moment.

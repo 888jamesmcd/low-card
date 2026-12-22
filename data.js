@@ -1434,7 +1434,7 @@ const NIGHT_EVENTS = [
 // ---------------------------------------------------------------
 
 const POSSESSED = {
-  startWith: 2,        // the lowest cards, this many of them, start out possessed
+  startWith: 2,        // the highest cards, this many of them, start out possessed
   youChance: 0.3,      // the chance that you're one of them
   everyNights: 3,      // they can turn somebody on every third night. They can't if it would make them
                        // half the room or more, or it could end the game on the spot
@@ -1457,7 +1457,7 @@ const SUSPICION = {
   refused: 1.5,        // they wouldn't say
   silent: 0.7,         // nobody has told it their number. Added for each day so far
   maxSilent: 3,
-  fileRed: 2,          // an Old file says they might have one of the lowest cards
+  fileRed: 2,          // an Old file says they might have one of the highest cards
   fileClear: -2,       // an Old file says they can't have
   cleared: -5,         // a Lantern showed that they weren't possessed
   clearedOld: -1.5,    // the same, but somebody has been turned since then
@@ -1681,7 +1681,7 @@ const MODES = {
     label: "Possessed",
     tagline: "Two of you aren't people any more. Find them before they're all that's left.",
     steps: [
-      "The two lowest cards are possessed. Their numbers are red, and they know each other.",
+      "The two highest cards are possessed. Their numbers are red, and they know each other.",
       "Nobody can prove their number. If two people say the same one, somebody is lying.",
       "Every night, everyone votes, and one person is taken. Then you all see their number, and its colour.",
       "{turning}",

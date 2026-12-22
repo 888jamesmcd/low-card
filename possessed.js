@@ -1,6 +1,6 @@
 // possessed.js - the rules that only apply in Possessed mode.
 //
-// The lowest cards start out possessed, and know each other. Every third night
+// The highest cards start out possessed, and know each other. Every third night
 // they can turn somebody else. The rest try to work out who they are and vote them
 // out. The numbers are in data.js, under POSSESSED and SUSPICION.
 
@@ -23,9 +23,14 @@ function arePartners(a, b) {
   return a.id !== b.id && a.isPossessed && b.isPossessed;
 }
 
+// The cards that start out red: the highest ones.
+function getRedCards() {
+  return getDeck().slice(-POSSESSED.startWith);
+}
+
 // Is this one of the cards that starts out red?
 function isRedCard(card) {
-  return isPossessedMode() && getDeck().indexOf(card) < POSSESSED.startWith;
+  return isPossessedMode() && getRedCards().includes(card);
 }
 
 // The numbers that people say they have. Nobody admits to a red one.
@@ -34,7 +39,7 @@ function getSayableCards() {
 }
 
 // Runs after the cards are dealt. Decides if you're possessed, by trading your
-// card with someone else's, then marks everyone who has one of the lowest cards.
+// card with someone else's, then marks everyone who has one of the highest cards.
 function startPossessed() {
   const human = getHuman();
   if (human) {
@@ -625,7 +630,7 @@ function renderMySide(container) {
   }
   container.append(makeElement("p", "The number is black. You're still you."));
   container.append(makeElement("h3", "To win"));
-  container.append(makeElement("p", `Get rid of everyone who's possessed. The ${getDeck().slice(0, POSSESSED.startWith).join(" and the ")} ` +
+  container.append(makeElement("p", `Get rid of everyone who's possessed. The ${getRedCards().join(" and the ")} ` +
     "started out that way."));
 }
 

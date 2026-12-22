@@ -41,7 +41,7 @@ function renderStart(panel) {
   }
   const range = DECKS[game.playerCount];
   panel.append(makeElement("p", `You and ${game.playerCount - 1} others, with cards from ${range.lowest} to ${range.highest}. ` +
-    (isPossessedMode() ? `The ${getDeck().slice(0, POSSESSED.startWith).join(" and the ")} are possessed.`
+    (isPossessedMode() ? `The ${getRedCards().join(" and the ")} are possessed.`
       : `The door opens at ${getDoorTarget()} or more.`), "muted"));
 
   // Your name is optional.
